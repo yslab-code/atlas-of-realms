@@ -46,6 +46,8 @@ adb('install', '-r', apk);
 assert.match(adb('shell', 'pm', 'clear', pkg), /Success/);
 adb('shell', 'svc', 'wifi', 'disable');
 adb('shell', 'svc', 'data', 'disable');
+// A fresh emulator otherwise covers the first fullscreen Activity with a system tutorial.
+adb('shell', 'settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed');
 start();
 await tap(/生成随机世界/);
 await tap(/开始推演/);
