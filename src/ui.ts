@@ -124,14 +124,6 @@ function home() {
   draft = null;
   panel.hidden = dock.hidden = true;
   closeDialog();
-  const sample = generateWorld({
-    kind: 'east',
-    seed: 1928,
-    size: 132,
-    nations: 10,
-  });
-  map.setWorld(sample, 0.2);
-  map.territoryView(false);
   hud.className = 'home';
   const entries = [
     ['故', '故事模式', '选择剧本，改写一段历史', 'home-story'],

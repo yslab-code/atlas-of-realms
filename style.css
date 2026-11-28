@@ -128,13 +128,8 @@ small,
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    #ede7d5 0%,
-    #efe8d7ef 17%,
-    #efe8d7d6 34%,
-    #efe8d719 64%
-  );
+  --cover-wash: linear-gradient(90deg, #efe8d7df, #efe8d7a8 26%, transparent 62%);
+  background: var(--cover-wash), url('./media/river-frontispiece.webp') center / cover no-repeat #eae1c8;
   display: flex;
   align-items: center;
 }
@@ -617,7 +612,7 @@ progress {
     width: min(430px, 86vw);
   }
   .home#hud {
-    background: linear-gradient(90deg, #efe8d7eb, #efe8d7b8 65%, transparent);
+    --cover-wash: linear-gradient(90deg, #efe8d7da, #efe8d7a6 65%, transparent);
   }
   .top {
     flex-wrap: wrap;

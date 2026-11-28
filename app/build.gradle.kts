@@ -36,7 +36,7 @@ android {
 
 val buildGame by tasks.registering(Exec::class) {
     workingDir = rootProject.projectDir
-    inputs.files(rootProject.fileTree("src"), rootProject.fileTree("scripts"), rootProject.file("package-lock.json"),
+    inputs.files(rootProject.fileTree("src"), rootProject.fileTree("scripts"), rootProject.fileTree("media"), rootProject.file("package-lock.json"),
         rootProject.file("index.html"), rootProject.file("style.css"), rootProject.file("MAP-SOURCES.md"), rootProject.file("tsconfig.json"))
     outputs.dir(rootProject.file("dist"))
     commandLine(if (System.getProperty("os.name").startsWith("Windows")) "npm.cmd" else "npm", "run", "build")
