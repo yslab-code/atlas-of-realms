@@ -2,16 +2,18 @@
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
+import { probeWebView } from './webview-probe.mjs';
 const pkg = process.env.ATLAS_TEST_PACKAGE || 'code.yslab.atlas';
 const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', timeout: 60000 }).trim();
 assert.equal(adb('shell', 'getprop', 'ro.kernel.qemu'), '1', '请指定测试模拟器');
 const xmlPath = '/data/local/tmp/atlas-window.xml';
+const legacyTree = pkg.endsWith('.debug') && adb('shell', 'getprop', 'ro.build.version.sdk') === '33';
 function nodes() {
   adb('shell', 'uiautomator', 'dump', xmlPath);
   return [...adb('shell', 'cat', xmlPath).matchAll(/<node\b[^>]+>/g)].map(([tag]) =>
     Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, value])));
 }
-async function find(pattern) {
+async function find(pattern, textOnly = false) {
   let last = [];
   let dumpError;
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -25,6 +27,25 @@ async function find(pattern) {
     }
     const found = last.find(n => pattern.test(n.text) || pattern.test(n['content-desc']));
     if (found) return found;
+    // Some API 33 WebView builds return only the document root after a DOM replacement.
+    // Read visible geometry from that same WebView and still tap through Android input.
+    if (legacyTree && attempt >= 1) {
+      const view = last.find(n => n.class === 'android.webkit.WebView');
+      if (view) {
+        const page = await probeWebView(pkg);
+        const button = page.buttons.find(b => b.hit && !b.disabled && pattern.test(b.name));
+        const [l,t,r,b] = view.bounds.match(/\d+/g).map(Number);
+        if (button) {
+          const x = Math.round(l + button.center.x * (r-l) / page.viewport.width);
+          const y = Math.round(t + button.center.y * (b-t) / page.viewport.height);
+          return {text:button.name, bounds:'['+x+','+y+']['+x+','+y+']'};
+        }
+        if (textOnly && pattern.test(page.bodyText)) {
+          return {text:page.bodyText};
+        }
+        if (attempt === 9) console.log('WebView',page.location,page.bodyText.slice(0,600));
+      }
+    }
     await sleep(400);
   }
   throw dumpError ?? Error('缺少 ' + pattern + '，可见控件 ' + last.map(n => n.text || n['content-desc']).filter(Boolean).join(' / '));
@@ -60,24 +81,24 @@ await find(/立即保存/);
 adb('shell', 'input', 'keyevent', '4');
 await tap(/下一季/);
 const expectedQuarter = /第\s*1\s*年\s*[·・]?\s*夏\s*[·・]?\s*2\s*季/;
-await find(expectedQuarter);
+await find(expectedQuarter, true);
 adb('shell', 'am', 'force-stop', pkg);
 await resume();
-await find(expectedQuarter);
+await find(expectedQuarter, true);
 if (upgrade) {
   adb('shell', 'am', 'force-stop', pkg);
   adb('install', '-r', upgrade);
   await resume();
-  await find(expectedQuarter);
+  await find(expectedQuarter, true);
   adb('uninstall', pkg);
   adb('install', upgrade);
   start();
   await tap(/生成随机世界/);
   await tap(/开始推演/);
   await tap(/下一季/);
-  await find(expectedQuarter);
+  await find(expectedQuarter, true);
   adb('shell', 'am', 'force-stop', pkg);
   await resume();
-  await find(expectedQuarter);
+  await find(expectedQuarter, true);
 }
 console.log('模拟器验证通过：断网开局、推进一季、杀进程续档' + (upgrade ? '、同签名覆盖升级' : ''));
