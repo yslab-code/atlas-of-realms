@@ -10,7 +10,7 @@ on:
         description: 'Publish the tested main commit under this version tag'
         required: true
         type: string
-        default: 'v1.0.0'
+        default: 'v2.0.0'
 permissions:
   contents: read
 jobs:
@@ -95,7 +95,14 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
-      - name: Sign both APKs with the release identity
+      - name: Fetch the published v1.0.0 upgrade baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$VERSION_TAG" = "v$(node -p "require('./package.json').version")"
+          gh release download v1.0.0 --pattern atlas-of-realms.apk --output "$RUNNER_TEMP/upgrade-base.apk"
+          echo "11686e49d18525349e9ff2aadaf745f3f82ede601a86d32344615690eb51a1bf  $RUNNER_TEMP/upgrade-base.apk" | sha256sum -c
+      - name: Sign the new APK with the release identity
         env:
           KEY_DATA: ${{ secrets.ATLAS_KEYSTORE_BASE64 }}
           ATLAS_STORE_PASSWORD: ${{ secrets.ATLAS_STORE_PASSWORD }}
@@ -108,8 +115,6 @@ jobs:
           export ATLAS_KEYSTORE="$RUNNER_TEMP/atlas.keystore"
           trap 'rm -f "$ATLAS_KEYSTORE"' EXIT
           printf '%s' "$KEY_DATA" | base64 --decode > "$ATLAS_KEYSTORE"
-          ./gradlew --no-daemon :app:assembleRelease -PappVersionCode=1
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/upgrade-base.apk"
           ./gradlew --no-daemon :app:assembleRelease
           cp app/build/outputs/apk/release/app-release.apk atlas-of-realms.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs atlas-of-realms.apk > certificate.txt

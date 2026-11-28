@@ -91,6 +91,13 @@ await tap(/^暂停$/);
 await find(/立即保存/);
 adb('shell', 'input', 'keyevent', '4');
 await tap(/下一季/);
+if (pkg.endsWith('.debug') && adb('shell','getprop','ro.build.version.sdk') === '35') {
+  const before = (await probeWebView(pkg)).music;
+  await sleep(800);
+  const after = (await probeWebView(pkg)).music;
+  assert.ok(before && after && !after.error && !after.paused && after.position > before.position,
+    '断网互动后 WebView 应实际播放随包的乐曲 ' + JSON.stringify({before,after}));
+}
 const expectedQuarter = /第\s*1\s*年\s*[·・]?\s*夏\s*[·・]?\s*2\s*季/;
 await find(expectedQuarter, true);
 adb('shell', 'am', 'force-stop', pkg);
@@ -101,6 +108,13 @@ if (upgrade) {
   adb('install', '-r', upgrade);
   await resume();
   await find(expectedQuarter, true);
+  // Exercise the loaded v1 game with the new rules, then reopen the newly written save.
+  await tap(/下一季/);
+  const autumn = /第\s*1\s*年\s*[·・]?\s*秋\s*[·・]?\s*3\s*季/;
+  await find(autumn, true);
+  adb('shell', 'am', 'force-stop', pkg);
+  await resume();
+  await find(autumn, true);
   adb('uninstall', pkg);
   adb('install', upgrade);
   start();

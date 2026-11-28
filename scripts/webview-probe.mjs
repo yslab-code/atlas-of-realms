@@ -66,7 +66,9 @@ function snapshot(){
    disabled:!!el.disabled||el.getAttribute('aria-disabled')==='true',hit:!!hit&&el.contains(hit),
    hitElement:hit?{tag:hit.tagName,id:hit.id,action:hit.closest('[data-do]')?.getAttribute('data-do')??null}:null}];
  });
- return {readyState:document.readyState,location:location.href,bodyText:document.body?.innerText??'',viewport,dpr:devicePixelRatio,buttons};
+ const score=document.querySelector('#atlas-score');
+ const music=score?{position:score.currentTime,paused:score.paused,source:score.currentSrc,error:score.error?.code}:null;
+ return {readyState:document.readyState,location:location.href,bodyText:document.body?.innerText??'',viewport,dpr:devicePixelRatio,buttons,music};
 }
 async function evaluate(cdp,fn){
  const reply=await cdp.send('Runtime.evaluate',{expression:'('+fn.toString()+')()',returnByValue:true});
