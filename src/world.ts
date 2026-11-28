@@ -1,3 +1,4 @@
+import { historicalTowns, type Town } from "./historical-towns.js";
 import { atlas } from "./geography.js";
 
 export type MapKind = "random" | "east" | "asia" | "europe" | "china" | "global" | "parallel";
@@ -9,7 +10,7 @@ export interface WorldOptions {
 }
 export interface Region {
   id: number; name: string; owner: number; x: number; y: number; terrain: string;
-  neighbors: number[]; port: boolean; hub: boolean; macro: number; polygon: Point[]; holes?: Point[][]; river: boolean;
+  neighbors: number[]; port: boolean; hub: boolean; macro: number; polygon: Point[]; holes?: Point[][]; river: boolean; riverTo?:number;
 }
 export interface Country { id: number; name: string; capital: number }
 export interface World {
@@ -111,7 +112,7 @@ function components(mask: Uint8Array,size:number): number[][] {
 
 // Each disconnected island starts with a seat. Progressive farthest-point sampling then
 // distributes additional seats over the actual land area without stranding unclaimed islands.
-function regionSeats(groups:number[][], count:number, seed:number): number[] {
+function regionSeats(groups:number[][], count:number, seed:number, anchors:number[]=[]): number[] {
   const land=groups.flat(), distances=new Float64Array(N); distances.fill(Infinity);
   const seats:number[]=[];
   function seat(p:number) {
@@ -122,7 +123,10 @@ function regionSeats(groups:number[][], count:number, seed:number): number[] {
       if (d<distances[q]) distances[q]=d;
     }
   }
-  for (let i=0;i<groups.length;i++) seat(groups[i][Math.floor(hash(i,7,seed)*groups[i].length)]);
+  for (const p of anchors) seat(p);
+  for (let i=0;i<groups.length;i++) if(!groups[i].some(p=>anchors.includes(p))) {
+    seat(groups[i][Math.floor(hash(i,7,seed)*groups[i].length)]);
+  }
   const jitter = new Float64Array(N);
   for (const p of land) jitter[p]=.55+.45*hash(p,40,seed);
   while (seats.length<count) {
@@ -242,12 +246,14 @@ function waterways(regions:Region[], coast:Uint8Array, seed:number, rivers:Point
     let id=r.id;
     const course:Point[]=[[r.x,r.y]];
     while(downstream[id]>=0 && downstream[id]!==id){
+      regions[id].river=true;regions[id].riverTo=downstream[id];
       id=downstream[id];course.push([regions[id].x,regions[id].y]);
       if(regions[id].river) break; regions[id].river=true;
       if(regions[id].terrain==="平原") regions[id].terrain="河谷";
       if(coast[id]) regions[id].port=true;
     }
     if(course.length>1) rivers.push(course);
+    if(regions[id].river&&downstream[id]===id)regions[id].riverTo=-1;
   }
   const pairs:{a:number;b:number;length:number}[]=[];
   for(const a of coastals) for(const b of coastals) if(a.id<b.id && root(a.id)!==root(b.id))
@@ -262,11 +268,35 @@ function waterways(regions:Region[], coast:Uint8Array, seed:number, rivers:Point
   return lanes;
 }
 
-function mapRivers(lines:Point[][],labels:Int16Array,regions:Region[]):Point[][] {
+// Orient sampled river reaches towards their coastal outlet. On a cropped map the
+// lowest-distance boundary reach provides the outlet of an inland component.
+export function riverDrainage(regions:Region[],coast:Uint8Array,links:number[][]):Int16Array {
+  const shoreDistance=new Int16Array(regions.length).fill(32767),shore:number[]=[];
+  for(const r of regions)if(coast[r.id]){shoreDistance[r.id]=0;shore.push(r.id);}
+  for(let i=0;i<shore.length;i++)for(const v of regions[shore[i]].neighbors){
+    if(shoreDistance[v]===32767){shoreDistance[v]=shoreDistance[shore[i]]+1;shore.push(v);}
+  }
+  const ends=new Int16Array(regions.length).fill(-1),seen=new Set<number>();
+  for(const r of regions){
+    if(seen.has(r.id)||!links[r.id].length)continue;
+    const component=[r.id];seen.add(r.id);
+    for(let i=0;i<component.length;i++)for(const v of links[component[i]])if(!seen.has(v)){seen.add(v);component.push(v);}
+    const mouths=component.filter(v=>coast[v]);
+    if(!mouths.length)mouths.push(component.reduce((a,b)=>shoreDistance[b]<shoreDistance[a]?b:a));
+    const reached=new Set(mouths);
+    for(let i=0;i<mouths.length;i++)for(const v of links[mouths[i]])if(!reached.has(v)){
+      ends[v]=mouths[i];reached.add(v);mouths.push(v);
+    }
+  }
+  return ends;
+}
+function mapRivers(lines:Point[][],labels:Int16Array,regions:Region[],coast:Uint8Array):Point[][] {
   const paths:Point[][]=[];
+  const reaches=regions.map(()=>new Set<number>());
   for(const line of lines) {
+    let prior=-1;
     let path:Point[]=[];
-    function finish() {if(path.length>1) paths.push(path);path=[];}
+    function finish() {if(path.length>1) paths.push(path);path=[];prior=-1;}
     for(let i=1;i<line.length;i++) {
       const a=line[i-1],b=line[i];
       const steps=Math.max(1,Math.ceil(Math.max(Math.abs(a[0]-b[0])*W,Math.abs(a[1]-b[1])*H)));
@@ -274,6 +304,10 @@ function mapRivers(lines:Point[][],labels:Int16Array,regions:Region[]):Point[][]
         const x=a[0]+(b[0]-a[0])*s/steps,y=a[1]+(b[1]-a[1])*s/steps;
         const id=x>=0&&x<1&&y>=0&&y<1 ? labels[Math.floor(y*H)*W+Math.floor(x*W)] : -1;
         if(id<0){finish();continue;}
+        if(prior>=0&&id!==prior&&regions[id].neighbors.includes(prior)){
+          reaches[id].add(prior);reaches[prior].add(id);
+        }
+        prior=id;
         regions[id].river=true;
         if(regions[id].terrain==="平原") regions[id].terrain="河谷";
         if(s===steps || !path.length) path.push([round(x),round(y)]);
@@ -281,26 +315,35 @@ function mapRivers(lines:Point[][],labels:Int16Array,regions:Region[]):Point[][]
     }
     finish();
   }
+  const flow=riverDrainage(regions,coast,reaches.map(s=>[...s]));
+  for(const r of regions)if(r.river)r.riverTo=flow[r.id];
   return paths;
 }
 
-type Seat = [string,number,number];
-const history: Record<string,{names:string[];capitals:Seat[];towns:[number,...Seat][]}> = {
-  changping:{
-    names:["赵","秦","魏","韩","齐","楚","燕"],
-    capitals:[["邯郸",114.49,36.60],["咸阳",108.71,34.35],["大梁",114.34,34.80],
-      ["新郑",113.74,34.40],["临淄",118.30,36.82],["陈",114.89,33.73],["蓟",116.35,39.90]],
-    towns:[[0,"长平",112.93,35.80],[0,"上党",113.11,36.19],[0,"晋阳",112.48,37.72],
-      [1,"野王",112.94,35.09],[1,"栎阳",109.15,34.65],[1,"汉中",107.03,33.07],
-      [4,"即墨",119.75,36.57],[5,"寿春",116.78,32.58],[6,"武阳",115.50,39.35]]},
-  sanguo:{
-    names:["蜀汉","曹魏","孙吴"],
-    capitals:[["成都",104.06,30.67],["洛阳",112.45,34.62],["建业",118.79,32.06]],
-    towns:[[0,"汉中",107.03,33.07],[0,"江州",106.55,29.56],[0,"涪县",104.73,31.47],
-      [1,"长安",108.94,34.26],[1,"襄阳",112.14,32.04],[1,"许昌",113.86,34.04],
-      [2,"武昌",114.89,30.39],[2,"江陵",112.19,30.35],[2,"柴桑",115.90,29.68]]}
+const history:Record<string,{names:string[];capitals:Town[];quotas:number[]}> = {
+  changping:{names:["赵","秦","魏","韩","齐","楚","燕"],quotas:[13,23,8,6,9,16,9],
+    capitals:[["邯郸",114.49,36.60],["咸阳",108.71,34.35],["大梁",114.34,34.80],["新郑",113.74,34.40],
+      ["临淄",118.30,36.82],["陈",114.89,33.73],["蓟",116.35,39.90]]},
+  sanguo:{names:["蜀汉","曹魏","孙吴"],quotas:[22,42,32],
+    capitals:[["成都",104.06,30.67],["洛阳",112.45,34.62],["建业",118.79,32.06]]}
 };
-
+function campaignSeats(mask:Uint8Array,groups:number[][],scenario:string,seed:number){
+  const setting=history[scenario], [west,south,east,north]=atlas[scenario].bounds;
+  return setting.quotas.flatMap((quota,owner)=>{
+    const territory=groups.filter(cells=>mask[cells[0]]===owner+1), land=territory.flat();
+    const anchors:number[]=[];
+    for(const [,lon,lat] of [setting.capitals[owner],...historicalTowns[scenario][owner].slice(0,Math.min(6,quota-2))]){
+      const x=(lon-west)/(east-west)*W,y=(north-lat)/(north-south)*H;
+      let min=Infinity,nearest=-1;
+      for(const p of land){
+        const d=square(p%W+.5-x)+square(Math.floor(p/W)+.5-y);
+        if(d<min&&!anchors.includes(p)){min=d;nearest=p;}
+      }
+      if(nearest>=0 && anchors.length+territory.length<quota) anchors.push(nearest);
+    }
+    return regionSeats(territory,quota,seed+owner,anchors);
+  });
+}
 function assignCountries(regions:Region[], mask:Uint8Array, seats:number[], o:WorldOptions):Country[] {
   const historic=history[o.scenario??""];
   let countries:Country[];
@@ -308,7 +351,7 @@ function assignCountries(regions:Region[], mask:Uint8Array, seats:number[], o:Wo
     const [west,south,east,north]=atlas[o.scenario!].bounds;
     const named=new Set<number>();
     for(const r of regions) r.owner=mask[seats[r.id]]-1;
-    function locate(owner:number,[name,lon,lat]:Seat):number {
+    function locate(owner:number,[name,lon,lat]:Town):number {
       const x=(lon-west)/(east-west),y=(north-lat)/(north-south);
       const available=regions.filter(r=>r.owner===owner && !named.has(r.id));
       if(!available.length) return -1;
@@ -320,14 +363,21 @@ function assignCountries(regions:Region[], mask:Uint8Array, seats:number[], o:Wo
       closest.name=name;named.add(closest.id);return closest.id;
     }
     countries=historic.names.map((name,id)=>({id,name,capital:locate(id,historic.capitals[id])}));
-    for(const [owner,name,lon,lat] of historic.towns) locate(owner,[name,lon,lat]);
-    const used=new Map<string,number>(),compass=["东","东南","南","西南","西","西北","北","东北"];
-    const towns=regions.filter(r=>named.has(r.id));
-    for(const r of regions) if(!named.has(r.id)){
-      const near=towns.filter(t=>t.owner===r.owner).sort((a,b)=>distance(r,a)-distance(r,b))[0];
-      const angle=Math.atan2((r.y-near.y)*H,(r.x-near.x)*W);
-      const base=near.name+compass[(Math.round(angle/(Math.PI/4))+8)%8]+"境";
-      const count=(used.get(base)??0)+1;used.set(base,count);r.name=base+(count===1?"":count);
+    for(const [owner,towns] of historicalTowns[o.scenario!].entries()){
+      // Capitals and campaign locations have priority. Match other names and sectors jointly
+      // so a late gazetteer entry cannot be sent to the opposite end of the campaign map.
+      const coreCount=Math.min(6,historic.quotas[owner]-2);
+      for(const town of towns.slice(0,coreCount)) locate(owner,town);
+      const pairs=towns.slice(coreCount).flatMap(([name,lon,lat])=>{
+        const x=(lon-west)/(east-west),y=(north-lat)/(north-south);
+        return regions.filter(r=>r.owner===owner&&!named.has(r.id)).map(r=>({
+          name,r,d:square((r.x-x)*W)+square((r.y-y)*H)
+        }));
+      }).sort((a,b)=>a.d-b.d);
+      const chosen=new Set<string>();
+      for(const {name,r} of pairs)if(!named.has(r.id)&&!chosen.has(name)){
+        r.name=name;named.add(r.id);chosen.add(name);
+      }
     }
   } else {
     const capitals:number[]=[], roads=new Int16Array(regions.length); roads.fill(32767);
@@ -391,7 +441,8 @@ export function generateWorld(input:Partial<WorldOptions>={}):World {
   const originalSeed:Record<string,number>={changping:260,sanguo:250,jiuchuan:777,crossing:180};
   const shapeSeed=originalSeed[options.scenario??""]??options.seed;
   const mask=fillLand(options);
-  const seats=regionSeats(components(mask,options.size),options.size,shapeSeed);
+  const groups=components(mask,options.size);
+  const seats=options.scenario && history[options.scenario] ? campaignSeats(mask,groups,options.scenario,shapeSeed) : regionSeats(groups,options.size,shapeSeed);
   const labels=survey(mask,seats,shapeSeed);
   const {regions,coast}=extractRegions(labels,seats,shapeSeed);
   const geography=atlas[options.scenario??""]??atlas[options.kind];
@@ -399,7 +450,7 @@ export function generateWorld(input:Partial<WorldOptions>={}):World {
     coast.fill(0);
     for(const p of geography.coast) if(labels[p]>=0) coast[labels[p]]=1;
   }
-  const rivers=geography?mapRivers(geography.rivers,labels,regions):[];
+  const rivers=geography?mapRivers(geography.rivers,labels,regions,coast):[];
   const seaLanes=waterways(regions,coast,shapeSeed,rivers,!geography);
   const countries=assignCountries(regions,mask,seats,{...options,seed:shapeSeed});
   return {version:1,seed:options.seed,kind:options.kind,options,regions,countries,seaLanes,rivers};
