@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {storyDecision} from '../dist/stories.js';
 import {generateWorld} from '../dist/world.js';
 import {createGame,endTurn,isGame,objectives,order,previewOrder,tradeRoute} from '../dist/rules.js';
 
@@ -68,18 +69,23 @@ test('封关时赈济只覆盖可达省区，孤立军团实际从驻地取粮',
 });
 
 test('前线粮运按实际单位与结算季度计数，封路时入库不冒充送达',()=>{
- const g=create('changping'),front=g.story.landmarks[1];
- diplomat(g);
+ const g=create('changping'),front=g.story.landmarks[1],cap=g.story.landmarks[0];
+ issue(g,{type:'storyChoice',event:'command',choice:'hold'});
+ issue(g,{type:'recruit',region:cap,amount:150});issue(g,{type:'recruit',region:front,amount:60});
+ assert.equal(order(g,{type:'treaty',partner:g.story.partner,kind:'trade'}).ok,false);
+ next(g,2);issue(g,{type:'storyChoice',event:'aid',choice:'pledge'});
+ issue(g,{type:'treaty',partner:g.story.partner,kind:'trade'});
  const buy=(game,amount,seasons)=>issue(game,{type:'trade',partner:game.story.partner,resource:'grain',buy:true,amount,seasons});
  const tiny=snap(g),blocked=snap(g);
  buy(tiny,1,2);next(tiny,2);
  assert.equal(tiny.story.delivered,0);assert.ok(!tiny.story.ended);
- buy(blocked,4,4);buy(blocked,4,4);
+ buy(blocked,4,6);buy(blocked,4,6);
  blocked.forecast=[{region:front,kind:'洪水'}];next(blocked,2);
  assert.equal(blocked.story.delivered,0);assert.ok(!blocked.story.ended);
  assert.ok(blocked.report.some(s=>s.includes('本季未能送达')));
  endTurn(blocked);assert.equal(blocked.story.delivered,1);
- endTurn(blocked);assert.equal(blocked.story.delivered,2);
+ endTurn(blocked);assert.equal(blocked.story.delivered,2);assert.equal(blocked.story.ended,false);
+ endTurn(blocked);assert.equal(blocked.story.delivered,3);
  assert.match(blocked.story.ending,/战场持守/);
 });
 
@@ -97,43 +103,60 @@ test('洪水期间故事与商队同受阻，退水后地图立即显示可通�
 });
 
 function diplomat(g){
- for(const c of g.world.countries)if(c.id!==g.player){
-  for(const kind of ['trade','passage'])order(g,{type:'treaty',partner:c.id,kind});
- }
+ for(const c of g.world.countries)if(c.id!==g.player)for(const kind of ['trade','passage'])order(g,{type:'treaty',partner:c.id,kind});
 }
-const originals={jiuchuan:'jiuchuan',changping:'changping',dingzu:'sanguo',duhai:'crossing'};
-function clearStory(g){
- const s=g.story,n=g.nations[g.player],capital=g.world.countries[g.player].capital;
- diplomat(g);
- if(s.id==='changping'){
-  issue(g,{type:'trade',partner:s.partner,resource:'grain',buy:true,amount:8,seasons:4});
- }else if(s.id==='dingzu'){
-  issue(g,{type:'treaty',kind:'alliance',partner:s.partner});
-  issue(g,{type:'build',building:'school',region:capital});
-  issue(g,{type:'research',line:0});
- }
- while(!s.ended&&g.turn<=40){
-  if(s.id==='jiuchuan'&&s.chapter===2&&!g.trades.length){
-   const partner=g.world.regions[s.landmarks[1]].owner;
-   issue(g,{type:'trade',partner,resource:'goods',amount:1,seasons:1,buy:true});
+function clearHistoricStory(g){
+ const n=g.nations[0],s=g.story,[capital,front]=s.landmarks;
+ while(!s.ended&&g.turn<=s.deadline){
+  const event=storyDecision(g);
+  if(event){const id=event.id==='envoy'?'gifts':event.options[0].id;issue(g,{type:'storyChoice',event:event.id,choice:id});}
+  if(g.turn===1)issue(g,{type:'appoint',talent:2,role:'general',target:0});
+  for(const c of g.world.countries)if(c.id!==0){
+   if(c.id===s.partner)order(g,{type:'treaty',partner:c.id,kind:s.id==='dingzu'?'alliance':'trade'});
+   order(g,{type:'treaty',partner:c.id,kind:'passage'});
   }
-  if(s.id==='jiuchuan'&&s.chapter===3&&!g.treaties.some(t=>t.kind==='alliance'&&(t.a===g.player||t.b===g.player))){
-   issue(g,{type:'treaty',kind:'alliance',partner:g.world.regions[s.landmarks[1]].owner});
+  if(s.id==='changping'){
+   if(!g.trades.some(t=>t.buyer===0&&t.seller===s.partner&&t.resource==='grain'))
+    order(g,{type:'trade',partner:s.partner,resource:'grain',amount:12,seasons:6,buy:true});
+   if(g.turn===1){issue(g,{type:'recruit',region:capital,amount:150});issue(g,{type:'recruit',region:front,amount:60});}
+  }else{
+   if(g.turn===1){issue(g,{type:'recruit',region:front,amount:95});issue(g,{type:'recruit',region:capital,amount:90});}
+   if(!s.adapted){
+    const cede=g.world.regions.find(r=>r.owner===0&&r.id!==capital&&r.id!==front&&r.neighbors.some(k=>g.world.regions[k].owner===1));
+    if(cede)order(g,{type:'treaty',partner:1,kind:'peace',indemnity:40,cede:cede.id});
+   }
+   if(!g.provinces[capital].buildings.school)order(g,{type:'build',building:'school',region:capital});
+   if(n.studying===null&&n.tech[0]+n.tech[1]<2)order(g,{type:'research',line:n.tech[0]?1:0});
+   if(g.provinces[front].food<18)order(g,{type:'relief',regions:[front]});
   }
   endTurn(g);
  }
- assert.ok(n.gold>=0);assert.ok(s.ended);assert.doesNotMatch(s.ending,/未能达成|失都/);assert.equal(g.modified,false);
+ assert.ok(s.ended&&!g.modified&&g.nations[0].gold>=0);
+ assert.match(s.ending,s.id==='changping'?/战场持守/:/固本/);
+ assert.equal(g.world.regions[front].owner,0);
+ if(s.id==='changping')assert.ok(s.delivered>=3&&s.chronicle.choices.aid);
+ else assert.ok(s.chronicle.supplied>=3&&s.chronicle.choices.envoy);
 }
-for(const [story,scenario] of Object.entries(originals))for(const [kind,adapted] of [['original',false],['europe',true],['random',true]]){
- test(story+' 在 '+kind+' 可关闭修改器并通过目标',()=>{
+for(const [story,scenario] of Object.entries({changping:'changping',dingzu:'sanguo'}))for(const [kind,adapted] of [['original',false],['europe',true],['random',true]]){
+ test(story+' 在 '+kind+' 可通过实际财政、军政和盟约决策达成结局',()=>{
   const w=generateWorld(adapted?{seed:703,kind,style:'islands',size:96,nations:5}:{seed:1024,scenario});
-  clearStory(createGame(w,{player:0,story,adapted,disaster:.3}));
+  clearHistoricStory(createGame(w,{player:0,story,adapted,disaster:.3}));
  });
 }
-test('长平另可收缩保存国力，守线与国家结局分别记录',()=>{
- const g=create('changping');
- issue(g,{type:'move',army:0,target:g.world.countries[g.player].capital});
- next(g,12);assert.match(g.story.ending,/战场收缩.*国家结局/);
+test('长平须实际迁民并撤回主力才能实现保民路线',()=>{
+ const g=create('changping'),[capital,front]=g.story.landmarks;
+ const passive=snap(g);next(passive,16);assert.doesNotMatch(passive.story.ending,/战场收缩/);
+ issue(g,{type:'storyChoice',event:'command',choice:'hold'});issue(g,{type:'recruit',region:capital,amount:110});
+ issue(g,{type:'move',army:0,target:capital});
+ for(let i=0;i<16&&!g.story.ended;i++){
+  diplomat(g);
+  const event=storyDecision(g);
+  if(event)issue(g,{type:'storyChoice',event:event.id,choice:event.id==='evacuation'?'escort':'pledge'});
+  const army=g.nations[0].armies.find(a=>a.id===0);if(army?.region===capital)order(g,{type:'defend',army:0});
+  order(g,{type:'treaty',partner:1,kind:'peace',indemnity:92});
+  endTurn(g);
+ }
+ assert.match(g.story.ending,/战场收缩.*国家结局/);assert.equal(g.story.chronicle.evacuated,120);
 });
 test('AI 外交使团的提议只在玩家同意后生效',()=>{
  const g=create('tutorial');issue(g,{type:'tax',value:1});
