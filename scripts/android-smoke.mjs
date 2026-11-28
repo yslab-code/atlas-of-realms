@@ -25,6 +25,16 @@ async function find(pattern, textOnly = false) {
       await sleep(400);
       continue;
     }
+    // Some fresh AOSP images show a launcher ANR over the running game.
+    // Dismiss only that system launcher, so a game ANR still fails the test.
+    if (last.some(n => /Quickstep isn.t responding/i.test(n.text))) {
+      const closeLauncher = last.find(n => n['resource-id'] === 'android:id/aerr_close' || n.text === 'Close app');
+      if (closeLauncher) {
+        tapBounds(closeLauncher.bounds);
+        await sleep(500);
+        continue;
+      }
+    }
     const found = last.find(n => pattern.test(n.text) || pattern.test(n['content-desc']));
     if (found) return found;
     // Some API 33 WebView builds return only the document root after a DOM replacement.
@@ -50,7 +60,10 @@ async function find(pattern, textOnly = false) {
 async function tap(pattern) {
   const n = await find(pattern);
   if (n.webControl) { await tapWebView(pkg,n.webControl); return; }
-  const [left, top, right, bottom] = n.bounds.match(/\d+/g).map(Number);
+  tapBounds(n.bounds);
+}
+function tapBounds(bounds) {
+  const [left, top, right, bottom] = bounds.match(/\d+/g).map(Number);
   adb('shell', 'input', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
 }
 const start = () => adb('shell', 'am', 'start', '-W', '-n', pkg + '/code.yslab.atlas.AtlasActivity');
