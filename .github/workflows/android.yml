@@ -5,11 +5,17 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Publish the tested main commit under this version tag'
+        required: true
+        type: string
+        default: 'v1.0.0'
 permissions:
   contents: read
 jobs:
   verify:
-    if: "!startsWith(github.ref, 'refs/tags/')"
+    if: "!startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'"
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -58,12 +64,13 @@ jobs:
           profile: pixel_2
           script: ATLAS_TEST_PACKAGE=code.yslab.atlas.debug node scripts/android-smoke.mjs apk/app-debug.apk
   verified-tag:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       actions: read
     steps:
       - name: Require the exact commit to have passed the main compatibility run
+        if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -76,6 +83,9 @@ jobs:
     timeout-minutes: 35
     permissions:
       contents: write
+      actions: read
+    env:
+      VERSION_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -108,13 +118,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+          [[ "$VERSION_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if draft=$(gh release view "$VERSION_TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             test "$draft" = true
-            gh release upload "$GITHUB_REF_NAME" --clobber atlas-of-realms.apk certificate.txt SHA256SUMS.txt INSTALL.md
+            gh release upload "$VERSION_TAG" --clobber atlas-of-realms.apk certificate.txt SHA256SUMS.txt INSTALL.md
           else
-            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "万国舆图 $GITHUB_REF_NAME" --notes-file INSTALL.md atlas-of-realms.apk certificate.txt SHA256SUMS.txt INSTALL.md
+            gh release create "$VERSION_TAG" --draft --target "$GITHUB_SHA" --title "万国舆图 $VERSION_TAG" --notes-file INSTALL.md atlas-of-realms.apk certificate.txt SHA256SUMS.txt INSTALL.md
           fi
-          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/download"
+          gh release download "$VERSION_TAG" --dir "$RUNNER_TEMP/download"
           cmp atlas-of-realms.apk "$RUNNER_TEMP/download/atlas-of-realms.apk"
           cd "$RUNNER_TEMP/download"
           sha256sum -c SHA256SUMS.txt
@@ -133,4 +144,14 @@ jobs:
       - name: Publish the verified release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+        run: |
+          for attempt in {1..30}; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/android.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0].conclusion // "pending"')
+            if [[ "$state" == success ]]; then
+              gh release edit "$VERSION_TAG" --draft=false --latest
+              exit 0
+            fi
+            [[ "$state" == pending ]] || exit 1
+            sleep 10
+          done
+          exit 1

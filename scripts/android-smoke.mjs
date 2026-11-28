@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { probeWebView } from './webview-probe.mjs';
+import { probeWebView, tapWebView } from './webview-probe.mjs';
 const pkg = process.env.ATLAS_TEST_PACKAGE || 'code.yslab.atlas';
 const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', timeout: 60000 }).trim();
 assert.equal(adb('shell', 'getprop', 'ro.kernel.qemu'), '1', '请指定测试模拟器');
@@ -34,11 +34,8 @@ async function find(pattern, textOnly = false) {
       if (view) {
         const page = await probeWebView(pkg);
         const button = page.buttons.find(b => b.hit && !b.disabled && pattern.test(b.name));
-        const [l,t,r,b] = view.bounds.match(/\d+/g).map(Number);
         if (button) {
-          const x = Math.round(l + button.center.x * (r-l) / page.viewport.width);
-          const y = Math.round(t + button.center.y * (b-t) / page.viewport.height);
-          return {text:button.name, bounds:'['+x+','+y+']['+x+','+y+']'};
+          return {text:button.name, webControl:button.action || button.name};
         }
         if (textOnly && pattern.test(page.bodyText)) {
           return {text:page.bodyText};
@@ -52,6 +49,7 @@ async function find(pattern, textOnly = false) {
 }
 async function tap(pattern) {
   const n = await find(pattern);
+  if (n.webControl) { await tapWebView(pkg,n.webControl); return; }
   const [left, top, right, bottom] = n.bounds.match(/\d+/g).map(Number);
   adb('shell', 'input', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
 }
