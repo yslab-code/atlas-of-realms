@@ -2,12 +2,12 @@
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { probeWebView } from './webview-probe.mjs';
+import { probeWebView, tapWebView } from './webview-probe.mjs';
 const pkg = process.env.ATLAS_TEST_PACKAGE || 'code.yslab.atlas';
 const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', timeout: 60000 }).trim();
 assert.equal(adb('shell', 'getprop', 'ro.kernel.qemu'), '1', '请指定测试模拟器');
 const xmlPath = '/data/local/tmp/atlas-window.xml';
-const legacyTree = pkg.endsWith('.debug') && Number(adb('shell', 'getprop', 'ro.build.version.sdk')) <= 33;
+const legacyTree = pkg.endsWith('.debug') && adb('shell', 'getprop', 'ro.build.version.sdk') === '33';
 function nodes() {
   adb('shell', 'uiautomator', 'dump', xmlPath);
   return [...adb('shell', 'cat', xmlPath).matchAll(/<node\b[^>]+>/g)].map(([tag]) =>
@@ -25,6 +25,15 @@ async function find(pattern, textOnly = false) {
       await sleep(400);
       continue;
     }
+    // Android 17 can still display its first-use immersive prompt after the setting is written.
+    if (last.some(n => n.text === 'Viewing full screen' && n.package !== pkg)) {
+      const confirm = last.find(n => n.text === 'Got it' && n.package !== pkg);
+      if (confirm) {
+        tapBounds(confirm.bounds);
+        await sleep(400);
+        continue;
+      }
+    }
     // Some fresh AOSP images show a launcher ANR over the running game.
     // Dismiss only that system launcher, so a game ANR still fails the test.
     if (last.some(n => /Quickstep isn.t responding/i.test(n.text))) {
@@ -35,22 +44,23 @@ async function find(pattern, textOnly = false) {
         continue;
       }
     }
-    // Older WebViews may report stale accessibility bounds. Confirm the element
-    // receives the touch at its visible centre, then send actual Android input.
-    const view = legacyTree && last.find(n => n.class === 'android.webkit.WebView');
-    if(view){
-      const page=await probeWebView(pkg);
-      const button=page.buttons.find(b=>b.hit&&!b.disabled&&pattern.test(b.name));
-      if(button){
-        const [x1,y1,x2,y2]=view.bounds.match(/\d+/g).map(Number);
-        return {touch:[x1+button.center.x*(x2-x1)/page.viewport.width,
-          y1+button.center.y*(y2-y1)/page.viewport.height]};
+    const found = last.find(n => pattern.test(n.text) || pattern.test(n['content-desc']));
+    if (found) return found;
+    // Some API 33 WebView builds return only the document root after a DOM replacement.
+    // Read visible geometry from that same WebView and still tap through Android input.
+    if (legacyTree && attempt >= 1) {
+      const view = last.find(n => n.class === 'android.webkit.WebView');
+      if (view) {
+        const page = await probeWebView(pkg);
+        const button = page.buttons.find(b => b.hit && !b.disabled && pattern.test(b.name));
+        if (button) {
+          return {text:button.name, webControl:button.action || button.name};
+        }
+        if (textOnly && pattern.test(page.bodyText)) {
+          return {text:page.bodyText};
+        }
+        if (attempt === 9) console.log('WebView',page.location,page.bodyText.slice(0,600));
       }
-      if(textOnly&&pattern.test(page.bodyText))return {text:page.bodyText};
-      if(attempt===9)console.log('WebView',page.viewport,view.bounds,page.bodyText.slice(0,600),page.buttons.map(b=>[b.name,b.hit]));
-    }else{
-      const found=last.find(n=>pattern.test(n.text)||pattern.test(n['content-desc']));
-      if(found)return found;
     }
     await sleep(400);
   }
@@ -58,7 +68,7 @@ async function find(pattern, textOnly = false) {
 }
 async function tap(pattern) {
   const n = await find(pattern);
-  if (n.touch) {adb('shell','input','tap',...n.touch.map(v=>String(Math.round(v))));return;}
+  if (n.webControl) { await tapWebView(pkg,n.webControl); return; }
   tapBounds(n.bounds);
 }
 function tapBounds(bounds) {
@@ -124,5 +134,11 @@ if (upgrade) {
   adb('shell', 'am', 'force-stop', pkg);
   await resume();
   await find(expectedQuarter, true);
+  await tap(/^图例$/);
+  await find(/舆图图例/);
+  adb('shell','input','keyevent','4');
+  await tap(/^查找$/);
+  await tap(/^港口$/);
+  await find(/地名或国家名/);
 }
 console.log('模拟器验证通过：断网开局、推进一季、杀进程续档' + (upgrade ? '、同签名覆盖升级' : ''));

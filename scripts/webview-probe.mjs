@@ -55,7 +55,7 @@ async function withPage(packageName,fn){
  }finally{cdp?.close();await adb('forward','--remove','tcp:'+port);}
 }
 function snapshot(){
- const viewport={width:innerWidth,height:innerHeight,dpr:devicePixelRatio,visualWidth:window.visualViewport ? visualViewport.width : innerWidth,visualHeight:window.visualViewport ? visualViewport.height : innerHeight};
+ const viewport={width:innerWidth,height:innerHeight,dpr:devicePixelRatio,visualWidth:visualViewport?.width??innerWidth,visualHeight:visualViewport?.height??innerHeight};
  const buttons=Array.from(document.querySelectorAll('button,[role="button"],input[type="button"],input[type="submit"]')).flatMap((el)=>{
   const rect=el.getBoundingClientRect(),style=getComputedStyle(el);
   const left=Math.max(0,rect.left),top=Math.max(0,rect.top),right=Math.min(innerWidth,rect.right),bottom=Math.min(innerHeight,rect.bottom);
@@ -64,11 +64,11 @@ function snapshot(){
   return [{name:(el.getAttribute('aria-label')||el.innerText||el.value||'').trim().replace(/\s+/g,' '),
    action:el.getAttribute('data-do'),testId:el.getAttribute('data-testid'),center,bounds:{left,top,right,bottom},
    disabled:!!el.disabled||el.getAttribute('aria-disabled')==='true',hit:!!hit&&el.contains(hit),
-   hitElement:hit?{tag:hit.tagName,id:hit.id,action:hit.closest('[data-do]') && hit.closest('[data-do]').getAttribute('data-do')}:null}];
+   hitElement:hit?{tag:hit.tagName,id:hit.id,action:hit.closest('[data-do]')?.getAttribute('data-do')??null}:null}];
  });
  const score=document.querySelector('#atlas-score');
- const music=score?{position:score.currentTime,paused:score.paused,source:score.currentSrc,error:score.error && score.error.code}:null;
- return {readyState:document.readyState,location:location.href,bodyText:document.body ? document.body.innerText : '',viewport,dpr:devicePixelRatio,buttons,music};
+ const music=score?{position:score.currentTime,paused:score.paused,source:score.currentSrc,error:score.error?.code}:null;
+ return {readyState:document.readyState,location:location.href,bodyText:document.body?.innerText??'',viewport,dpr:devicePixelRatio,buttons,music};
 }
 async function evaluate(cdp,fn){
  const reply=await cdp.send('Runtime.evaluate',{expression:'('+fn.toString()+')()',returnByValue:true});

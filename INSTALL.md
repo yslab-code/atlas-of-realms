@@ -1,8 +1,10 @@
 # 安装《万国舆图》
 
-2.0.0 沿用 1.0.0 的包名和签名。已安装正式版的玩家可直接打开新版 APK，选择更新，再从书案继续原有进度。新版内置山水卷首、地图刻绘、十二幅人物立绘、循环配乐《山河入卷》和翻页、用印、四季音效，均可离线使用。
+3.0.0 沿用 2.0.0 的包名和签名。已安装正式版的玩家直接打开 APK，选择「更新」，即可从书案继续旧存档。新开历史剧本会使用修订的疆域和新开局。已有世界保留存档中的省界、归属和资源。
 
-在 Android 10 或更高版本的手机上，从本版本的 GitHub Release 下载 `atlas-of-realms.apk`。同一版本附带 `SHA256SUMS.txt` 和签名证书摘要 `certificate.txt`。
+3.0 加入边境集结、主动宣战、正式和谈与毁约信誉。季度预算随省数增长，洪水会沿河段波及下游，粮价随库存与灾情变化。四个剧本均加入奏议抉择，舆图可查看军团兵力、行军方向、缺粮及本章地标。
+
+本版在 Android 13 至 17 上进行模拟器验收。在手机上，从本版本的 GitHub Release 下载 `atlas-of-realms.apk`。同一版本附带 `SHA256SUMS.txt` 和签名证书摘要 `certificate.txt`。
 
 1. 可在 Windows PowerShell 中运行 `Get-FileHash .\atlas-of-realms.apk -Algorithm SHA256`，与校验文件中的字符串逐位比对。已安装 Android Build Tools 的用户还可运行 `apksigner verify --print-certs atlas-of-realms.apk`，核对签名证书的 SHA-256 摘要。
 2. 在手机上打开 APK。若 Android 提示授权安装，请只为当前使用的文件管理器或浏览器打开“安装未知应用”。安装后即可关闭该权限。
