@@ -62,5 +62,15 @@ if (upgrade) {
   adb('install', '-r', upgrade);
   await resume();
   await find(expectedQuarter);
+  adb('uninstall', pkg);
+  adb('install', upgrade);
+  start();
+  await tap(/生成随机世界/);
+  await tap(/开始推演/);
+  await tap(/下一季/);
+  await find(expectedQuarter);
+  adb('shell', 'am', 'force-stop', pkg);
+  await resume();
+  await find(expectedQuarter);
 }
 console.log('模拟器验证通过：断网开局、推进一季、杀进程续档' + (upgrade ? '、同签名覆盖升级' : ''));
