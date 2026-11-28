@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { probeWebView, tapWebView } from './webview-probe.mjs';
+import { probeWebView } from './webview-probe.mjs';
 const pkg = process.env.ATLAS_TEST_PACKAGE || 'code.yslab.atlas';
 const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', timeout: 60000 }).trim();
 assert.equal(adb('shell', 'getprop', 'ro.kernel.qemu'), '1', '请指定测试模拟器');
@@ -35,23 +35,22 @@ async function find(pattern, textOnly = false) {
         continue;
       }
     }
-    const found = last.find(n => pattern.test(n.text) || pattern.test(n['content-desc']));
-    if (found) return found;
-    // Some API 33 WebView builds return only the document root after a DOM replacement.
-    // Read visible geometry from that same WebView and still tap through Android input.
-    if (legacyTree && attempt >= 1) {
-      const view = last.find(n => n.class === 'android.webkit.WebView');
-      if (view) {
-        const page = await probeWebView(pkg);
-        const button = page.buttons.find(b => b.hit && !b.disabled && pattern.test(b.name));
-        if (button) {
-          return {text:button.name, webControl:button.action || button.name};
-        }
-        if (textOnly && pattern.test(page.bodyText)) {
-          return {text:page.bodyText};
-        }
-        if (attempt === 9) console.log('WebView',page.location,page.bodyText.slice(0,600));
+    // Older WebViews may report stale accessibility bounds. Confirm the element
+    // receives the touch at its visible centre, then send actual Android input.
+    const view = legacyTree && last.find(n => n.class === 'android.webkit.WebView');
+    if(view){
+      const page=await probeWebView(pkg);
+      const button=page.buttons.find(b=>b.hit&&!b.disabled&&pattern.test(b.name));
+      if(button){
+        const [x1,y1,x2,y2]=view.bounds.match(/\d+/g).map(Number);
+        return {touch:[x1+button.center.x*(x2-x1)/page.viewport.width,
+          y1+button.center.y*(y2-y1)/page.viewport.height]};
       }
+      if(textOnly&&pattern.test(page.bodyText))return {text:page.bodyText};
+      if(attempt===9)console.log('WebView',page.viewport,view.bounds,page.bodyText.slice(0,600),page.buttons.map(b=>[b.name,b.hit]));
+    }else{
+      const found=last.find(n=>pattern.test(n.text)||pattern.test(n['content-desc']));
+      if(found)return found;
     }
     await sleep(400);
   }
@@ -59,7 +58,7 @@ async function find(pattern, textOnly = false) {
 }
 async function tap(pattern) {
   const n = await find(pattern);
-  if (n.webControl) { await tapWebView(pkg,n.webControl); return; }
+  if (n.touch) {adb('shell','input','tap',...n.touch.map(v=>String(Math.round(v))));return;}
   tapBounds(n.bounds);
 }
 function tapBounds(bounds) {
@@ -108,7 +107,7 @@ if (upgrade) {
   adb('install', '-r', upgrade);
   await resume();
   await find(expectedQuarter, true);
-  // Exercise the loaded v1 game with the new rules, then reopen the newly written save.
+  // Exercise the previous release’s save with the new rules, then reopen the newly written save.
   await tap(/下一季/);
   const autumn = /第\s*1\s*年\s*[·・]?\s*秋\s*[·・]?\s*3\s*季/;
   await find(autumn, true);
