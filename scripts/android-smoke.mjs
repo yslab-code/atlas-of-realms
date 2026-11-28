@@ -7,7 +7,7 @@ const pkg = process.env.ATLAS_TEST_PACKAGE || 'code.yslab.atlas';
 const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', timeout: 60000 }).trim();
 assert.equal(adb('shell', 'getprop', 'ro.kernel.qemu'), '1', '请指定测试模拟器');
 const xmlPath = '/data/local/tmp/atlas-window.xml';
-const legacyTree = pkg.endsWith('.debug') && adb('shell', 'getprop', 'ro.build.version.sdk') === '33';
+const legacyTree = pkg.endsWith('.debug') && Number(adb('shell', 'getprop', 'ro.build.version.sdk')) <= 33;
 function nodes() {
   adb('shell', 'uiautomator', 'dump', xmlPath);
   return [...adb('shell', 'cat', xmlPath).matchAll(/<node\b[^>]+>/g)].map(([tag]) =>
