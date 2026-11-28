@@ -136,9 +136,16 @@ export function renderGovernment(
       '调整预算',
     );
     html += form(
-      '地区税率',
-      select('治理范围', 'filter', filter) +
-        select('税级', 'tax', [[-1, '沿用全国'], ...levels], -1),
+      '大区税制',
+      select('治理大区','macro',[...new Set(own.map(r=>r.macro))].sort((a,b)=>a-b).map(m=>[
+        m,'第 '+(m+1)+' 大区 · '+(n.areaTaxes?.[m]===undefined?'沿用全国':n.areaTaxes[m]+' 级')
+      ])) + select('长期税级','tax',[[-1,'沿用全国'],...levels],-1),
+      'areaTax','保存大区方针',
+    );
+    html += form(
+      '省级税率特例',
+      select('调整范围', 'filter', filter) +
+        select('税级', 'tax', [[-1, '沿用上级方针'], ...levels], -1),
       'policy',
       '批量调整',
     );
@@ -313,6 +320,8 @@ export function renderGovernment(
         };
       case 'policy':
         return { type: 'policy', tax: num('tax'), regions: ids() };
+      case 'areaTax':
+        return {type:'areaTax',macro:num('macro'),tax:num('tax')};
       case 'build':
         return {
           type: 'build',

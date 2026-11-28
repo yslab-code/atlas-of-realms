@@ -5,9 +5,6 @@ import {
   endTurn,
   objectives,
   provinceFood,
-  supplyRoute,
-  seat,
-  hasPact,
   order,
   seasonName,
   type Action,
@@ -16,6 +13,7 @@ import {
   type Resource,
 } from './rules.js';
 import { esc, button, opts, names, stat } from './ui-parts.js';
+import { describeSupply } from './supply-view.js';
 import { AtlasMap, paint } from './atlas-map.js';
 import { save, savedGames } from './save.js';
 import { renderGovernment, type GovernmentSection } from './government.js';
@@ -27,7 +25,7 @@ const hud = $('hud'),
   modal = $<HTMLDialogElement>('modal'),
   stage = $('stage');
 
-const sources = `<h3>海陆与疆域</h3><p>海陆轮廓引用 Natural Earth 公有领域数据。历史疆域引用 Seshat Cliopatria（CC BY 4.0），经裁切、栅格化与战略区概化。航路和省界供游戏推演使用。</p><p class="hint">历史剧本的后续政局由本局规则推演，平行改编及自由模式使用虚构势力。</p><details><summary>资料地址与许可</summary><p>Natural Earth · naturalearthdata.com<br>Seshat Cliopatria · github.com/Seshat-Global-History-Databank/cliopatria<br>知识共享署名 4.0 · creativecommons.org/licenses/by/4.0/</p></details>`;
+const sources = `<h3>海陆与疆域</h3><p>海陆轮廓引用 Natural Earth 公有领域数据。历史疆域引用 Seshat Cliopatria（CC BY 4.0），经裁切、栅格化与战略区概化。航路和省界供游戏推演使用。</p><p class="hint">历史剧本的后续政局由本局规则推演，平行改编及自由模式使用虚构势力。</p><details><summary>资料地址与许可</summary><p>Natural Earth · naturalearthdata.com<br>Seshat Cliopatria · github.com/Seshat-Global-History-Databank/cliopatria<br>知识共享署名 4.0 · creativecommons.org/licenses/by/4.0/</p></details><div class="actions">${button('完整资料与许可', 'full-credits')}</div>`;
 const stories = {
   jiuchuan: ['九川春秋', '断漕、开关、会盟，三章继承同一国家。'],
   changping: ['长平前夜', '公元前 260 年，赵国能否撑过上党的粮运危机？'],
@@ -373,16 +371,14 @@ function renderDock() {
   stage.classList.add('hasdock');
   dock.hidden = false;
   const food = provinceFood(g, selected);
-  const origin = seat(g, g.player);
-  const route = supplyRoute(g, g.player, origin, selected);
-  const access = route.length
-    ? '都城通路畅通'
-    : p.disaster?.kind === '洪水'
-      ? '洪水阻断本区道路'
-      : !hasPact(g, g.player, r.owner, ['passage', 'trade', 'alliance'])
-        ? '缺少与' + c.name + '的通行、通商或同盟条约'
-        : '沿途有灾害或缺少过境条约';
-  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', p.tax < 0 ? '沿用全国' : p.tax)}</div><p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}</p>${r.owner === g.player ? button('治理本区', 'go-local') : button('与该国交涉', 'go-diplomacy')}</div>`;
+  const access = describeSupply(g, selected);
+  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax+' 级 · '+(p.tax>=0?'省级特例':g.nations[r.owner].areaTaxes?.[r.macro]!==undefined?'大区方针':'全国方针'))}</div><p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}</p>${access.blocks
+    .filter((id) => id !== selected)
+    .slice(0, 3)
+    .map((id) => button('定位阻断 · ' + g.world.regions[id].name, 'loc-' + id))
+    .join(
+      '',
+    )}${r.owner === g.player ? button('治理本区', 'go-local') : button('与该国交涉', 'go-diplomacy')}</div>`;
 }
 function refresh() {
   if (!game) return;
@@ -422,9 +418,16 @@ function renderPanel() {
   }
   if (tab === '任务') {
     const os = objectives(g);
+    const supplyNotes = new Map<number,string>();
+    const landmark = (id:number) => {
+      const link=button(g.world.regions[id].name, 'loc-'+id);
+      if(!g.story)return link;
+      if(!supplyNotes.has(id))supplyNotes.set(id,describeSupply(g,id).text);
+      return '<div class="landmark">'+link+' <small>'+esc(supplyNotes.get(id))+'</small></div>';
+    };
     shell(
       g.story ? storyTitle(g.story.id) : '胜利条件',
-      `${g.story ? `<div class="card"><h3>${g.story.adapted ? '平行改编 · 架空故事' : '原版世界'}　·　第 ${g.story.chapter} 章</h3><p>${g.story.adapted ? '故事目标已按本局地理重新选取。' : g.story.id === 'tutorial' ? '恢复粮道，可与邻国签约或派军控制关隘。' : esc(stories[g.story.id as keyof typeof stories]?.[1] ?? '')}　期限为第 ${g.story.deadline} 季。</p></div>` : ''}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${o.current} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map((i) => button(g.world.regions[i].name, 'loc-' + i)).join('')}</div></div>`).join('')}${!g.story ? '<p>' + esc(seasons[g.mode]) + '　连续达标 ' + g.streak + ' 季。</p>' : ''}`,
+      `${g.story ? `<div class="card"><h3>${g.story.adapted ? '平行改编 · 架空故事' : '原版世界'}　·　第 ${g.story.chapter} 章</h3><p>${g.story.adapted ? '故事目标已按本局地理重新选取。' : g.story.id === 'tutorial' ? '恢复粮道，可与邻国签约或派军控制关隘。' : esc(stories[g.story.id as keyof typeof stories]?.[1] ?? '')}　期限为第 ${g.story.deadline} 季。</p></div>` : ''}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${o.current} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map(landmark).join('')}</div></div>`).join('')}${!g.story ? '<p>' + esc(seasons[g.mode]) + '　连续达标 ' + g.streak + ' 季。</p>' : ''}`,
       '推演目标',
     );
     return;
@@ -595,6 +598,21 @@ document.addEventListener('click', (e) => {
   const id = b.dataset.do!;
   if (id === 'close-dialog') {
     closeDialog();
+    return;
+  }
+  if (id === 'full-credits') {
+    fetch('./MAP-SOURCES.md')
+      .then((r) => {
+        if (!r.ok) throw Error();
+        return r.text();
+      })
+      .then((t) =>
+        dialog(
+          '随包资料与许可',
+          '<pre class="license-text">' + esc(t) + '</pre>',
+        ),
+      )
+      .catch(() => toast('随包资料暂不可读'));
     return;
   }
   if (id === 'credits') {

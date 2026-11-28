@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createGame,effectiveTax,endTurn,isGame,order,previewOrder,provinceFood} from '../dist/rules.js';
+import {generateWorld} from '../dist/world.js';
+
+test('全国、大区和省级税率依次覆盖。新占省继承胜方的大区税制',()=>{
+  const g=createGame(generateWorld({scenario:'tutorial',seed:1024}),{player:0,disaster:0});
+  const issue=(a,actor=g.player)=>assert.ok(order(g,a,actor).ok);
+  const area=g.world.regions[3].macro;
+  assert.equal(g.world.regions[2].macro,area);
+  const policy={type:'areaTax',macro:area,tax:3};
+  assert.ok(previewOrder(g,policy).ok);
+  assert.equal(effectiveTax(g,2),1);
+  issue(policy);
+  issue({type:'tax',value:2});
+  assert.equal(effectiveTax(g,0),2);
+  assert.equal(provinceFood(g,2).tax,3);
+  issue({type:'policy',regions:[2],tax:0});
+  assert.equal(effectiveTax(g,2),0);
+  issue({type:'policy',regions:[3],tax:0},1);
+  issue({type:'move',army:0,target:3});
+  endTurn(g);
+  assert.equal(g.world.regions[3].owner,0);
+  assert.equal(g.provinces[3].tax,-1);
+  assert.equal(provinceFood(g,3).tax,3);
+  const restored=JSON.parse(JSON.stringify(g));
+  assert.ok(isGame(restored));
+  assert.equal(effectiveTax(restored,3),3);
+  assert.ok(order(restored,{...policy,tax:-1}).ok);
+  assert.equal(effectiveTax(restored,3),2);
+  assert.equal(effectiveTax(restored,2),0);
+  delete restored.nations[0].areaTaxes;
+  assert.ok(isGame(restored));
+  assert.equal(effectiveTax(restored,3),2);
+});

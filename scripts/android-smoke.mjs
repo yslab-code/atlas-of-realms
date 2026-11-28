@@ -13,13 +13,21 @@ function nodes() {
 }
 async function find(pattern) {
   let last = [];
+  let dumpError;
   for (let attempt = 0; attempt < 10; attempt++) {
-    last = nodes();
+    try {
+      last = nodes();
+      dumpError = undefined;
+    } catch (error) {
+      dumpError = error;
+      await sleep(400);
+      continue;
+    }
     const found = last.find(n => pattern.test(n.text) || pattern.test(n['content-desc']));
     if (found) return found;
     await sleep(400);
   }
-  throw Error('缺少 ' + pattern + '，可见控件 ' + last.map(n => n.text || n['content-desc']).filter(Boolean).join(' / '));
+  throw dumpError ?? Error('缺少 ' + pattern + '，可见控件 ' + last.map(n => n.text || n['content-desc']).filter(Boolean).join(' / '));
 }
 async function tap(pattern) {
   const n = await find(pattern);
@@ -42,15 +50,15 @@ start();
 await tap(/生成随机世界/);
 await tap(/开始推演/);
 await tap(/下一季/);
-const quarter = await find(/第.*夏|夏.*季/);
-const expected = quarter.text || quarter['content-desc'];
+const expectedQuarter = /第\s*1\s*年\s*[·・]?\s*夏\s*[·・]?\s*2\s*季/;
+await find(expectedQuarter);
 adb('shell', 'am', 'force-stop', pkg);
 await resume();
-assert.ok(nodes().some(n => n.text === expected || n['content-desc'] === expected), '杀进程后季节未恢复');
+await find(expectedQuarter);
 if (upgrade) {
   adb('shell', 'am', 'force-stop', pkg);
   adb('install', '-r', upgrade);
   await resume();
-  assert.ok(nodes().some(n => n.text === expected || n['content-desc'] === expected), '覆盖安装后季节未恢复');
+  await find(expectedQuarter);
 }
 console.log('模拟器验证通过：断网开局、推进一季、杀进程续档' + (upgrade ? '、同签名覆盖升级' : ''));

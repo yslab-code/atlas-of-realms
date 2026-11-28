@@ -31,7 +31,10 @@ export function makeStory(g:Game,id:StoryId,adapted:boolean):Story{
  let marks=[capital,other,firstPort,secondPort];
  if(id==='tutorial')marks=[0,3,7,7];
  if(id==='changping')marks=[capital,(!adapted?named('长平'):undefined)??around.find(v=>v!==capital&&w.regions[v].owner===g.player)??capital,w.countries[ally].capital,other];
- if(id==='dingzu')marks=[capital,(!adapted?named('汉中'):undefined)??capital,other,w.countries[ally].capital];
+ if(id==='dingzu'){
+  const border=around.find(v=>v!==capital&&w.regions[v].owner===g.player&&w.regions[v].neighbors.some(n=>w.regions[n].owner!==g.player));
+  marks=[capital,(!adapted?named('汉中'):undefined)??border??capital,other,w.countries[ally].capital];
+ }
  if(id==='duhai'){
   const donors=relevant.filter(v=>v!==other);
   marks=[capital,other,donors.find(v=>w.regions[v].port||w.regions[v].terrain==='河谷')??donors[0]??other,capital];
@@ -75,7 +78,7 @@ export function storyObjectives(g:Game):Objective[]{
  }
  if(s.id==='changping'){
   return [val('守线：保有前线，与援国通商'+deadline,Number(g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['trade','alliance'])),1,[pass,source]),
-   val('守线：接受援国粮运两季',s.delivered,2,[pass,source]),val('保民：保全至少九成人口',population(g),Math.ceil(s.initialPopulation*.9),[city]),
+   val('守线：援粮每季至少 8 单位实际运抵前线，累计两季',s.delivered,2,[source,city,pass]),val('保民：保全至少九成人口',population(g),Math.ceil(s.initialPopulation*.9),[city]),
    val('保民：军团留守国都',Number(n.armies.some(a=>a.region===city&&a.defending)),1,[city])];
  }
  const cultivated=n.tech[0]+n.tech[1]+g.provinces[city].buildings.school;
@@ -86,9 +89,17 @@ export function storyObjectives(g:Game):Objective[]{
 function finish(g:Game,text:string){
  const s=g.story!;s.ended=true;s.ending=text;g.victory=text;g.report.push(text+'。可继续经营本局。');
 }
-export function advanceStory(g:Game){
+export function advanceStory(g:Game,alliedGrain=0){
  const s=g.story!,n=g.nations[g.player],[city,pass,source]=s.landmarks;
  if(g.world.regions[city].owner!==g.player){finish(g,'失都：朝廷流离，故事结束');return;}
+ if(s.id==='changping'&&alliedGrain>0){
+  if(g.world.regions[pass].owner===g.player&&reachable(g,city,pass)){
+   const sent=Math.min(alliedGrain,n.grain);
+   n.grain-=sent;g.provinces[pass].food+=sent;
+   if(sent>=8)s.delivered++;
+   g.report.push('本季援粮 '+sent+' 运抵'+g.world.regions[pass].name+(sent<8?'，未满一季所需 8 单位。':'，前线接济记一季。'));
+  }else g.report.push('援粮已入国库，通往'+g.world.regions[pass].name+'的粮道中断，本季未能送达。');
+ }
  if(s.id==='tutorial'||s.id==='duhai'||(s.id==='jiuchuan'&&s.chapter===1)){
   const donor=s.id==='jiuchuan'?accessible(g)[0]:source;
   const open=donor!==undefined&&(s.id==='jiuchuan'||(reachable(g,city,pass)&&reachable(g,pass,source)));

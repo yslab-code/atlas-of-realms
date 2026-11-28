@@ -47,6 +47,55 @@ test('真实交割、阻断与恢复：灾害控制路线，供需双方必须�
  g.nations[0].gold=0;assert.equal(order(g,action).ok,false);
 });
 
+test('封关时赈济只覆盖可达省区，孤立军团实际从驻地取粮',()=>{
+ const g=create('tutorial'),n=g.nations[0],depot=g.provinces[7],initial=depot.food;
+ const blocked=order(g,{type:'relief',regions:[7]});
+ assert.equal(blocked.ok,false);assert.equal(depot.food,initial);
+ const reserve=n.grain;
+ const mixed=order(g,{type:'relief',regions:[0,7]});
+ assert.ok(mixed.ok);assert.match(mixed.message,/覆盖 1 区/);
+ assert.equal(n.grain,reserve-30);assert.equal(depot.food,initial);
+ issue(g,{type:'recruit',region:7,amount:100});
+ const isolated={type:'move',army:1,target:4};
+ depot.food=0;
+ assert.equal(previewOrder(g,isolated).ok,false);
+ assert.ok(n.grain>100);
+ depot.food=initial;
+ assert.match(previewOrder(g,isolated).message,/取驻地存粮/);
+ issue(g,isolated);endTurn(g);
+ assert.ok(g.report.some(s=>s.includes('从驻地粮仓取军粮 9')));
+ assert.equal(g.world.regions[4].owner,0);
+});
+
+test('前线粮运按实际单位与结算季度计数，封路时入库不冒充送达',()=>{
+ const g=create('changping'),front=g.story.landmarks[1];
+ diplomat(g);
+ const buy=(game,amount,seasons)=>issue(game,{type:'trade',partner:game.story.partner,resource:'grain',buy:true,amount,seasons});
+ const tiny=snap(g),blocked=snap(g);
+ buy(tiny,1,2);next(tiny,2);
+ assert.equal(tiny.story.delivered,0);assert.ok(!tiny.story.ended);
+ buy(blocked,4,4);buy(blocked,4,4);
+ blocked.forecast=[{region:front,kind:'洪水'}];next(blocked,2);
+ assert.equal(blocked.story.delivered,0);assert.ok(!blocked.story.ended);
+ assert.ok(blocked.report.some(s=>s.includes('本季未能送达')));
+ endTurn(blocked);assert.equal(blocked.story.delivered,1);
+ endTurn(blocked);assert.equal(blocked.story.delivered,2);
+ assert.match(blocked.story.ending,/战场持守/);
+});
+
+test('洪水期间故事与商队同受阻，退水后地图立即显示可通行',()=>{
+ const g=create('tutorial');
+ issue(g,{type:'treaty',partner:1,kind:'trade'});
+ issue(g,{type:'trade',partner:1,resource:'goods',buy:true,amount:2,seasons:4,via:[3]});
+ g.forecast=[{region:3,kind:'洪水'}];
+ endTurn(g);assert.equal(g.trades[0].blocked,3);assert.equal(g.story.delivered,0);
+ endTurn(g);
+ assert.ok(g.report.some(s=>s.includes('本季未交割')));assert.equal(g.story.delivered,0);
+ assert.equal(g.provinces[3].disaster,null);assert.equal(g.trades[0].blocked,null);
+ assert.deepEqual(g.trades[0].route,tradeRoute(g,0,1,[3]));
+ endTurn(g);assert.equal(g.story.delivered,1);
+});
+
 function diplomat(g){
  for(const c of g.world.countries)if(c.id!==g.player){
   for(const kind of ['trade','passage'])order(g,{type:'treaty',partner:c.id,kind});

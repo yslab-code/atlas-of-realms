@@ -649,5 +649,80 @@ progress {
   }
 }
 @media (orientation: landscape) {
-  #panel.report {bottom: auto; max-height: calc(100% - 116px)}
+  #panel.report {
+    bottom: auto;
+    max-height: calc(100% - 116px);
+  }
+}
+/* Android 10 launch WebView predates CSS comparison functions and logical insets. */
+@supports not (width: min(50px, 100%)) {
+  #frame {
+    top: 8px;
+    right: 8px;
+    bottom: 8px;
+    left: 8px;
+  }
+  .home#hud {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+  }
+  .landing {
+    margin-left: 5vw;
+    width: 46vw;
+    max-width: 420px;
+  }
+  h1 {
+    font-size: 5.7vw;
+  }
+  .top {
+    padding: 0.32rem 0.75rem;
+  }
+  .tools {
+    left: 15px;
+  }
+  .mapbar {
+    right: 14px;
+    bottom: 15px;
+  }
+  #panel {
+    left: 12px;
+    width: 44%;
+    max-width: 385px;
+  }
+  .preview #panel {
+    width: 43%;
+    max-width: 365px;
+  }
+  #dock {
+    right: 12px;
+    width: 39vw;
+    max-width: 325px;
+  }
+  dialog {
+    width: 94vw;
+    max-width: 560px;
+  }
+}
+@media (orientation: portrait) {
+  @supports not (width: min(50px, 100%)) {
+    .landing {
+      width: 86vw;
+    }
+    h1 {
+      font-size: 10vw;
+    }
+    #panel,
+    .preview #panel {
+      width: calc(100% - 24px);
+      max-width: none;
+    }
+  }
+}
+.license-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font: inherit;
 }
