@@ -1,0 +1,164 @@
+.roster-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 0 0 0.5rem;
+}
+.talent-roster {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.42rem;
+  margin: 0 0 0.85rem;
+}
+.talent-card {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+  background: #f4ead5;
+  border: 1px solid #b9aa8a;
+  border-radius: 4px;
+}
+.talent-card:hover,
+.talent-card:focus-visible {
+  border-color: #835a32;
+}
+.portrait-plate {
+  display: block;
+  width: 100%;
+  background: #dbcaad url('./portraits.webp') no-repeat;
+  background-size: 400% 300%;
+}
+.portrait-plate::before {
+  display: block;
+  content: '';
+  padding-top: 133.333%;
+}
+.talent-caption {
+  display: block;
+  padding: 0.33rem 0.42rem 0.4rem;
+  border-top: 1px solid #baa989;
+}
+.talent-caption b,
+.talent-caption small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.talent-caption b,
+.dossier-facts h3 {
+  font-family: 'Noto Serif CJK SC', 'Songti SC', SimSun, serif;
+}
+.talent-caption b {
+  font-size: 1rem;
+  line-height: 1.3;
+}
+.talent-caption small {
+  font-size: 0.76rem;
+  margin-top: 0.16rem;
+  line-height: 1.3;
+  color: #526255;
+}
+.talent-dossier {
+  display: grid;
+  grid-template-columns: minmax(105px, 33%) 1fr;
+  align-items: start;
+  gap: 1rem;
+}
+.portrait-leaf {
+  margin: 0;
+}
+.portrait-leaf .portrait-plate {
+  border: 1px solid #ad9875;
+  border-radius: 3px;
+}
+.portrait-leaf figcaption {
+  font-size: 0.74rem;
+  color: #596659;
+  text-align: center;
+  padding: 0.4rem 0;
+}
+.dossier-facts h3 {
+  font-size: 1.65rem;
+  line-height: 1.1;
+}
+.dossier-facts > p {
+  font-size: 0.88rem;
+  color: #5b6554;
+  margin: 0.2rem 0;
+}
+.dossier-facts dl {
+  display: flex;
+  gap: 1rem;
+  border-top: 1px solid #cfc7af;
+  border-bottom: 1px solid #cfc7af;
+  padding: 0.35rem 0;
+  margin: 0.4rem 0;
+}
+.dossier-facts dl > div {
+  flex: 1;
+}
+.dossier-facts dt {
+  font-size: 0.72rem;
+  color: #647063;
+}
+.dossier-facts dd {
+  font-size: 0.87rem;
+  margin: 0;
+}
+.appointment {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 0.5rem;
+  align-items: start;
+}
+.appointment .previewline,
+.appointment button {
+  grid-column: 1/-1;
+}
+.appointment .previewline {
+  margin: 0.25rem 0 0.45rem;
+}
+.appointment button {
+  justify-self: start;
+}
+@media (max-height: 450px) {
+  .talent-dossier {
+    grid-template-columns: minmax(110px, 29%) 1fr;
+  }
+  .talent-caption {
+    padding: 0.2rem 0.32rem;
+  }
+  .dossier-facts h3 {
+    font-size: 1.4rem;
+  }
+  .dossier-facts dl {
+    margin: 0.25rem 0;
+  }
+}
+@media (max-width: 420px) {
+  .talent-dossier {
+    grid-template-columns: 30% 1fr;
+    gap: 0.7rem;
+  }
+  .appointment {
+    grid-template-columns: 1fr;
+  }
+}
+
+.roster-tabs {
+  margin: 0 0 0 auto;
+  flex-wrap: nowrap;
+}
+.portrait-thumb {
+  display: block;
+  overflow: hidden;
+}
+@media (orientation: landscape) and (max-height: 450px) {
+  .portrait-thumb {
+    max-height: 26vh;
+  }
+  .panelhead:has(.roster-tabs) {
+    gap: 0.5rem;
+  }
+}

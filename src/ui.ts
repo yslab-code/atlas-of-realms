@@ -13,6 +13,7 @@ import {
   type Resource,
 } from './rules.js';
 import { esc, button, opts, names, stat } from './ui-parts.js';
+import {talentDossier,bindAppointment} from './portraits.js';
 import { describeSupply } from './supply-view.js';
 import { AtlasMap, paint } from './atlas-map.js';
 import { save, savedGames } from './save.js';
@@ -456,6 +457,12 @@ function renderPanel() {
     selected,
     (a) => perform(a),
     locate,
+    id=>{
+      const talent=g.nations[g.player].talents.find(t=>t.id===id);
+      if(!talent)return;
+      dialog('人物任命',talentDossier(g,talent,selected),'学府');
+      bindAppointment(modal,g,talent,a=>{closeDialog();perform(a)});
+    },
   );
 }
 function search(q: string) {

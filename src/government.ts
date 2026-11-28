@@ -10,9 +10,9 @@ import {
   type Pact,
   type Building,
   type Focus,
-  type Role,
   type Resource,
 } from './rules.js';
+import {talentRoster} from './portraits.js';
 import { esc, opts } from './ui-parts.js';
 export type GovernmentSection =
   | '治理'
@@ -56,12 +56,6 @@ const focuses: Record<Focus, string> = {
     civil: '民政',
     science: '学术',
     military: '军务',
-  },
-  roles: Record<Role, string> = {
-    idle: '待任',
-    governor: '地方官',
-    scholar: '学者',
-    general: '将领',
   };
 export function renderGovernment(
   host: HTMLElement,
@@ -70,6 +64,7 @@ export function renderGovernment(
   selected: number,
   run: (a: Action) => void,
   locate: (id: number) => void,
+  inspectTalent:(id:number)=>void,
 ) {
   const n = g.nations[g.player],
     regions = g.world.regions,
@@ -268,7 +263,7 @@ export function renderGovernment(
     );
   }
   if (section === '人才') {
-    html = form(
+    html = talentRoster(g) + form(
       '开设学舍',
       select('培养方向', 'focus', Object.entries(focuses)) +
         (n.schooling
@@ -281,28 +276,17 @@ export function renderGovernment(
       'train',
       '开始培养',
     );
-    html += n.talents
-      .map(
-        (t) =>
-          `<div class="reportline"><b>${esc(t.name)}</b>　${focuses[t.focus]} · 才能 ${t.skill} · ${roles[t.role]}${t.role === 'governor' ? ' · ' + esc(regions[t.target]?.name) : t.role === 'general' ? ' · 第 ' + (t.target + 1) + ' 军' : ''}</div>`,
-      )
-      .join('');
-    if (n.talents.length)
-      html += form(
-        '签发任命',
-        select(
-          '人才',
-          'talent',
-          n.talents.map((t) => [t.id, t.name + ' · ' + roles[t.role]]),
-        ) +
-          select('职务', 'role', Object.entries(roles), 'governor') +
-          select('地方官辖区', 'province', mine, local) +
-          select('将领所领军团', 'army', armyList),
-        'appoint',
-        '任命',
-      );
   }
   host.innerHTML = html;
+  if(section==='人才'){
+    const tabs=host.previousElementSibling;
+    const header=host.closest('aside')?.querySelector('.panelhead');
+    if(header&&tabs?.classList.contains('tabs')){
+      tabs.classList.add('roster-tabs');
+      header.insertBefore(tabs,header.querySelector('.close'));
+    }
+  }
+  for(const card of host.querySelectorAll<HTMLButtonElement>("[data-inspect-talent]"))card.onclick=()=>inspectTalent(Number(card.dataset.inspectTalent));
   function command(f: HTMLFormElement): Action | undefined {
     const data = new FormData(f),
       s = (k: string) => String(data.get(k)),
@@ -360,18 +344,7 @@ export function renderGovernment(
         return { type: 'research', line: num('line') };
       case 'train':
         return { type: 'train', focus: s('focus') as Focus };
-      case 'appoint':
-        return {
-          type: 'appoint',
-          talent: num('talent'),
-          role: s('role') as Role,
-          target:
-            s('role') === 'governor'
-              ? num('province')
-              : s('role') === 'general'
-                ? num('army')
-                : -1,
-        };
+
     }
   }
   function preview(f: HTMLFormElement) {
