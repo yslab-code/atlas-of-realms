@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:label="万国舆图" android:icon="@drawable/atlas" android:theme="@style/AtlasTheme"
+    <application android:label="万国舆图" android:icon="@mipmap/atlas_launcher" android:roundIcon="@mipmap/atlas_launcher" android:theme="@style/AtlasTheme"
+        android:appCategory="game" android:enableOnBackInvokedCallback="true"
         android:allowBackup="false" android:usesCleartextTraffic="false">
         <activity android:name=".AtlasActivity" android:exported="true" android:screenOrientation="sensorLandscape"
-            android:configChanges="keyboardHidden|orientation|screenSize|screenLayout">
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

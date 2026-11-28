@@ -13,6 +13,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.window.OnBackInvokedDispatcher
 import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
 
@@ -43,7 +45,27 @@ class AtlasActivity : Activity() {
                 return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(byteArrayOf()))
             }
         }
-        setContentView(atlas)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            val viewport = FrameLayout(this)
+            viewport.addView(atlas)
+            viewport.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or
+                    WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                // WebView already occupies the safe rectangle. Passing the same insets
+                // down would apply keyboard or display cutout space a second time.
+                WindowInsets.CONSUMED
+            }
+            setContentView(viewport)
+        } else {
+            setContentView(atlas)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::dispatchGameBack
+            )
+        }
         fullscreen()
         atlas.loadUrl("https://appassets.androidplatform.net/assets/index.html")
     }
@@ -70,11 +92,12 @@ class AtlasActivity : Activity() {
     }
     override fun onResume() { super.onResume(); atlas.onResume() }
     override fun onPause() { atlas.onPause(); super.onPause() }
-    @Deprecated("Android 10 back dispatch")
-    override fun onBackPressed() {
+    private fun dispatchGameBack() {
         atlas.evaluateJavascript("window.dispatchEvent(new Event('atlas-back', {cancelable:true}))") {
             if (it == "true") finish()
         }
     }
+    @Deprecated("Used by Android 10–12")
+    override fun onBackPressed() = dispatchGameBack()
     override fun onDestroy() { atlas.destroy(); super.onDestroy() }
 }

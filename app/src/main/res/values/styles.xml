@@ -1,8 +1,9 @@
 <resources>
-    <style name="AtlasTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="AtlasThemeBase" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowFullscreen">true</item>
-        <item name="android:windowBackground">#EAE2D2</item>
-        <item name="android:colorAccent">#9F513A</item>
+        <item name="android:windowBackground">@color/atlas_paper</item>
+        <item name="android:colorAccent">@color/atlas_seal</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+    <style name="AtlasTheme" parent="AtlasThemeBase" />
 </resources>

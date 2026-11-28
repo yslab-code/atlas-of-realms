@@ -726,3 +726,48 @@ progress {
   word-break: break-word;
   font: inherit;
 }
+/* The atlas cover, launcher and splash share lake-ink, brass, and paper. */
+:root {
+  --deep:#183d37; --ink:#203831; --paper:#f5efdf; --line:#c8c2ab;
+  --gold:#b18b52; --red:#a24f39;
+}
+.symbols {position:absolute; width:0; height:0; overflow:hidden; pointer-events:none}
+.brand-lockup {display:flex; align-items:center; gap:15px; margin-bottom:1.25rem}
+.brand-mark {display:block; flex:none; width:66px; height:66px}
+.brand-lockup h1 {font-size:clamp(36px,4.5vw,69px); letter-spacing:.09em; line-height:1.08}
+.brand-lockup .strap {margin:.37rem 0 0; font-size:.82rem; letter-spacing:.12em}
+.landing {width:min(410px,44vw)}
+.entry {border-radius:7px; grid-template-columns:35px 1fr auto; padding:.7rem .9rem; box-shadow:0 2px 6px #243e3320}
+.entry.primary {background:var(--deep)}
+.entry-icon {width:31px;height:31px;display:grid;place-items:center;color:#486052}
+.entry.primary .entry-icon {color:#f1dfb5}
+.entry-icon svg {width:25px;height:25px}
+.dialoghead .brand-mark {width:38px;height:38px}
+.dialoghead .brand-mark + div {flex:1}
+.dialoghead,.panelhead {background:#eae5d3}
+button,select,input {border-radius:6px}
+button {touch-action:manipulation; -webkit-tap-highlight-color:transparent}
+button:active:not(:disabled) {background:#dedac6; box-shadow:inset 0 0 0 1px #637365}
+button.primary:active:not(:disabled),.tools button.active:active:not(:disabled) {background:#2e5347;color:#fff7e6}
+button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid #a15736;outline-offset:2px}
+.tools button.active {background:var(--deep);border-color:var(--deep);color:#f8f1d9}
+.top,.panelhead,.dialoghead {font-variant-numeric:tabular-nums}
+@media(max-height:530px) {
+  .brand-lockup {margin-bottom:.7rem;gap:11px}
+  .brand-lockup .brand-mark {width:48px;height:48px}
+  .brand-lockup h1 {font-size:34px}
+  .entry {padding:.46rem .68rem}
+  .landing {width:min(380px,48vw)}
+}
+@media(pointer:coarse) and (orientation:landscape) {
+  .tools button,.mapbar button,.top button,.close,.homefoot button,.tabs button {min-height:44px;min-width:44px}
+  .entry,form button,select,input:not([type=checkbox]) {min-height:44px}
+  .top {min-height:50px}
+  .tools {top:56px}
+  #panel {top:105px}
+  #panel.report {max-height:calc(100% - 114px)}
+  .preview #panel {top:56px}
+  .hasdock .mapbar {top:105px}
+}
+@media(orientation:portrait){.landing {width:86vw;max-width:410px}}
+@media(prefers-reduced-motion:reduce){#toast{transition:none}}

@@ -1,15 +1,14 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
     namespace = "code.yslab.atlas"
-    compileSdk = 35
+    compileSdk = 37
     defaultConfig {
         applicationId = "code.yslab.atlas"
         minSdk = 29
-        targetSdk = 35
+        targetSdk = 37
         versionCode = providers.gradleProperty("appVersionCode").orElse("2").get().toInt()
         versionName = "1.0.0"
     }
@@ -33,7 +32,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
 }
 
 val buildGame by tasks.registering(Exec::class) {

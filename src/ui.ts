@@ -99,7 +99,7 @@ function persist() {
   }
 }
 function dialog(title: string, body: string, tag = '万国舆图') {
-  modal.innerHTML = `<div class="dialoghead"><div><small>${esc(tag)}</small><h2>${esc(title)}</h2></div>${button('×', 'close-dialog', 'close')}</div><div class="scroll">${body}</div>`;
+  modal.innerHTML = `<div class="dialoghead">${title==='暂停推演'?brandMark:''}<div><small>${esc(tag)}</small><h2>${esc(title)}</h2></div>${button('×', 'close-dialog', 'close')}</div><div class="scroll">${body}</div>`;
   if (!modal.open) {
     if (modal.showModal) modal.showModal();
     else modal.setAttribute('open', '');
@@ -114,6 +114,8 @@ function shell(title: string, content: string, tag = '政务院') {
   panel.hidden = false;
   panel.innerHTML = `<div class="panelhead"><div><small>${esc(tag)}</small><h2>${esc(title)}</h2></div>${button('×', 'close-panel', 'close')}</div><div class="scroll">${content}</div>`;
 }
+const brandMark = '<svg class="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 72 72"><use href="#atlas-sigil" width="72" height="72"/></svg>';
+const menuIcons:Record<string,string>={"home-story":"M3 5l5-1 4 2 4-2 5 1v13l-5-1-4 2-4-2-5 1z M12 6v13","home-random":"M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 1 0 0-19z M2.5 12h19 M12 2.5c-5.6 4.9-5.6 14.1 0 19 5.6-4.9 5.6-14.1 0-19z","home-preset":"M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z M9 3v15 M15 6v15"};
 function home() {
   scene = 'home';
   stage.className = '';
@@ -141,7 +143,7 @@ function home() {
     const s = savedGames();
     last = s.current ?? s.previous;
   } catch {}
-  hud.innerHTML = `<div class="landing"><div class="folio">一部可推演的历史地图册</div><h1>万国舆图</h1><p class="strap">单人大战略 · 四季国政</p><div class="entries">${entries.map(([icon, name, desc, id], i) => `<button class="entry ${!i ? 'primary' : ''}" data-do="${id}" data-testid="${id}"><em><span>${icon}</span></em><span><b>${name}</b><small>${desc}</small></span><i>›</i></button>`).join('')}</div><div class="homefoot">${last ? button('继续 · ' + last.world.countries[last.player].name + ' · ' + seasonName(last) + (last.modified ? ' · 曾启用修改器' : ''), 'continue', 'primary') : ''}${button('入门推演', 'tutorial')}${button('图源', 'credits')}</div></div>`;
+  hud.innerHTML = `<div class="landing"><div class="brand-lockup">${brandMark}<div><h1>万国舆图</h1><p class="strap">单人大战略 · 四季国政</p></div></div><div class="entries">${entries.map(([, name, desc, id], i) => `<button class="entry ${!i ? 'primary' : ''}" data-do="${id}" data-testid="${id}"><span class="entry-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${menuIcons[id]}"/></svg></span><span><b>${name}</b><small>${desc}</small></span><i>›</i></button>`).join('')}</div><div class="homefoot">${last ? button('继续 · ' + last.world.countries[last.player].name + ' · ' + seasonName(last) + (last.modified ? ' · 曾启用修改器' : ''), 'continue', 'primary') : ''}${button('入门推演', 'tutorial')}${button('图源', 'credits')}</div></div>`;
 }
 function storiesMenu() {
   dialog(

@@ -1,0 +1,7 @@
+<resources>
+    <style name="AtlasTheme" parent="AtlasThemeBase">
+        <item name="android:windowSplashScreenBackground">@color/atlas_paper</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/atlas_launcher</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/atlas_ink</item>
+    </style>
+</resources>
