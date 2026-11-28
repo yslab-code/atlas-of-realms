@@ -5,6 +5,9 @@ import {
   endTurn,
   objectives,
   provinceFood,
+  fiscalOutlook,
+  atWar,
+  hasPact,
   order,
   seasonName,
   type Action,
@@ -12,6 +15,7 @@ import {
   type Options,
   type Resource,
 } from './rules.js';
+import {storyDecision} from './stories.js';
 import { esc, button, opts, names, stat } from './ui-parts.js';
 import {talentDossier,bindAppointment} from './portraits.js';
 import { describeSupply } from './supply-view.js';
@@ -60,6 +64,8 @@ let scene: 'home' | 'preview' | 'game' = 'home',
   tab = '',
   savedTab: GovernmentSection = '治理',
   terrain = false;
+let lookupFilter='全部', lookupPage=0, lookupText='';
+const filters=['全部','缺粮','受灾','港口','前线'];
 let chosenStory: StoryId | undefined,
   adapted = false,
   player = 0,
@@ -234,7 +240,7 @@ function drawSetup() {
       : '';
   const settings = locked
     ? ''
-    : `<div class="grid"><label>底图<select id="kind">${opts(Object.entries(worlds), kind)}</select></label><label>地形样式<select id="style">${opts(
+    : `<div class="grid"><label>底图<select id="kind">${opts(Object.entries(worlds), kind)}</select></label><label data-random-only ${kind==='random'?'':'hidden'}>地形样式<select id="style">${opts(
         [
           ['continent', '大陆'],
           ['islands', '群岛'],
@@ -248,7 +254,7 @@ function drawSetup() {
           [480, '480 区'],
         ],
         size,
-      )}</select></label><label>国家数<input id="nations" type="number" min="2" max="32" value="${nations}"></label><label>陆地比例<select id="ratio">${opts(
+      )}</select></label><label>国家数<input id="nations" type="number" min="2" max="32" value="${nations}"></label><label data-random-only ${kind==='random'?'':'hidden'}>陆地比例<select id="ratio">${opts(
         [
           [0.3, '30%'],
           [0.45, '45%'],
@@ -310,6 +316,7 @@ function begin() {
 }
 function adopt(g: Game) {
   game = g;
+  lookupFilter='全部';lookupText='';lookupPage=0;
   scene = 'game';
   stage.className = '';
   tab = g.story ? '任务' : '国报';
@@ -368,7 +375,13 @@ function renderDock() {
   dock.hidden = false;
   const food = provinceFood(g, selected);
   const access = describeSupply(g, selected);
-  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax+' 级 · '+(p.tax>=0?'省级特例':g.nations[r.owner].areaTaxes?.[r.macro]!==undefined?'大区方针':'全国方针'))}</div><p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}</p>${access.blocks
+  const forces=g.nations.flatMap((nation,id)=>nation.armies.filter(a=>a.region===r.id&&a.troops>0).map(a=>{
+    const destination=a.target===null?'驻守':('向'+g.world.regions[a.target].name+'行军');
+    return esc(g.world.countries[id].name)+' · '+a.troops+' 兵 · '+esc(destination);
+  }));
+  const fieldNotes=[...forces, ...(food.garrison?['驻军辎重占每季口粮 '+food.garrison]:[]), ...(food.balance<0?['预计缺粮 '+Math.ceil(-food.balance)]:[]),
+    ...(g.story&&!g.story.ended&&g.story.landmarks.includes(r.id)?['本章任务地标']:[])];
+  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax+' 级 · '+(p.tax>=0?'省级特例':g.nations[r.owner].areaTaxes?.[r.macro]!==undefined?'大区方针':'全国方针'))}</div>${fieldNotes.length?'<div class="field-notes">'+fieldNotes.join('<br>')+'</div>':''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}</p>${access.blocks
     .filter((id) => id !== selected)
     .slice(0, 3)
     .map((id) => button('定位阻断 · ' + g.world.regions[id].name, 'loc-' + id))
@@ -380,11 +393,32 @@ function refresh() {
   if (!game) return;
   const g = game,
     n = g.nations[g.player];
+  const outlook=fiscalOutlook(g,g.player);
+  const net=(k:Resource)=>{
+    if(k!=='gold'&&k!=='grain')return '';
+    const amount=outlook[k];
+    const signed=(amount>=0?'+':'−')+Math.abs(amount);
+    return '<small class="net" aria-label="每季预计净变动 '+signed+'" title="按当前政策、驻军与商约估算">'+signed+'/季</small>';
+  };
   hud.className = '';
-  hud.innerHTML = `<div class="top"><b>${esc(g.world.countries[g.player].name)}</b><span class="time">${esc(seasonName(g))}　·　${g.turn} 季</span><div class="stores">${(Object.keys(names) as Resource[]).map((k) => `<span><i>${names[k]}</i> ${esc(n[k])}</span>`).join('')}</div>${button('暂停', 'pause')}${button('下一季 ›', 'next-turn', 'next')}</div><nav class="tools" aria-label="国家事务">${['国报', '政务', '外交', '军务', '学府', '任务', '查找'].map((t) => button(t, 'tab-' + t, t === tab ? 'active' : '')).join('')}</nav><div class="mapbar">${button(terrain ? '地形图' : '势力图', 'layer')}${button('全图', 'fit')}${button('−', 'zoom-out')}${button('＋', 'zoom-in')}</div>`;
+  hud.innerHTML = `<div class="top"><b>${esc(g.world.countries[g.player].name)}</b><span class="time">${esc(seasonName(g))}　·　${g.turn} 季</span><div class="stores">${(Object.keys(names) as Resource[]).map((k) => `<span><i>${names[k]}</i> ${esc(n[k])}${net(k)}</span>`).join('')}</div>${button('暂停', 'pause')}${button('下一季 ›', 'next-turn', 'next')}</div><nav class="tools" aria-label="国家事务">${['国报', '政务', '外交', '军务', '学府', '任务', '查找'].map((t) => button(t, 'tab-' + t, t === tab ? 'active' : '')).join('')}</nav><div class="mapbar">${button(terrain ? '地形图' : '势力图', 'layer')}${button('图例', 'legend')}${button('全图', 'fit')}${button('−', 'zoom-out')}${button('＋', 'zoom-in')}</div>`;
   renderPanel();
   renderDock();
   map.setGame(g);
+}
+function envoys(g:Game){
+  return g.offers
+      .map(
+        (o) =>
+          `<div class="card"><h3>${esc(g.world.countries[o.from].name)}来使</h3><p>${esc(o.label)}　答复期限为第 ${o.expires} 季。</p><div class="actions">${button('接受', 'accept-' + o.id, 'primary')}${button('婉拒', 'reject-' + o.id)}</div></div>`,
+      )
+      .join('');
+}
+function decisionCard(g:Game){
+  const event=storyDecision(g);
+  if(!event)return '';
+  return '<article class="card memorial"><small>待批奏议</small><h3>'+esc(event.title)+'</h3><p>'+esc(event.text)+'</p>'+
+    event.options.map(o=>'<button class="decision" data-do="story-choice" data-event="'+esc(event.id)+'" data-choice="'+esc(o.id)+'"><b>'+esc(o.label)+'</b><small>'+esc(o.effect)+'</small></button>').join('')+'</article>';
 }
 function renderPanel() {
   if (!game || !tab) {
@@ -393,12 +427,6 @@ function renderPanel() {
   }
   const g = game;
   if (tab === '国报') {
-    const inbox = g.offers
-      .map(
-        (o) =>
-          `<div class="card"><h3>${esc(g.world.countries[o.from].name)}来使</h3><p>${esc(o.label)}　答复期限为第 ${o.expires} 季。</p><div class="actions">${button('接受', 'accept-' + o.id, 'primary')}${button('婉拒', 'reject-' + o.id)}</div></div>`,
-      )
-      .join('');
     const foreign = g.forecast
       .map(
         (f) =>
@@ -407,7 +435,7 @@ function renderPanel() {
       .join('');
     shell(
       '季度国报',
-      `${inbox}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
+      `${decisionCard(g)}${envoys(g)}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
       '第 ' + g.turn + ' 季',
     );
     return;
@@ -423,7 +451,7 @@ function renderPanel() {
     };
     shell(
       g.story ? storyTitle(g.story.id) : '胜利条件',
-      `${g.story ? `<div class="card"><h3>${g.story.adapted ? '平行改编 · 架空故事' : '原版世界'}　·　第 ${g.story.chapter} 章</h3><p>${g.story.adapted ? '故事目标已按本局地理重新选取。' : g.story.id === 'tutorial' ? '恢复粮道，可与邻国签约或派军控制关隘。' : esc(stories[g.story.id as keyof typeof stories]?.[1] ?? '')}　期限为第 ${g.story.deadline} 季。</p></div>` : ''}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${o.current} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map(landmark).join('')}</div></div>`).join('')}${!g.story ? '<p>' + esc(seasons[g.mode]) + '　连续达标 ' + g.streak + ' 季。</p>' : ''}`,
+      `${decisionCard(g)}${g.story ? `<div class="card"><h3>${g.story.adapted ? '平行改编 · 架空故事' : '原版世界'}　·　第 ${g.story.chapter} 章</h3><p>${g.story.adapted ? '故事目标已按本局地理重新选取。' : g.story.id === 'tutorial' ? '恢复粮道，可与邻国签约或派军控制关隘。' : esc(stories[g.story.id as keyof typeof stories]?.[1] ?? '')}　期限为第 ${g.story.deadline} 季。</p></div>` : ''}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${o.current} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map(landmark).join('')}</div></div>`).join('')}${!g.story ? '<p>' + esc(seasons[g.mode]) + '　连续达标 ' + g.streak + ' 季。</p>' : ''}`,
       '推演目标',
     );
     return;
@@ -431,10 +459,10 @@ function renderPanel() {
   if (tab === '查找') {
     shell(
       '查找省区',
-      '<label>地名或国家名<input id="lookup" type="search" placeholder="输入地名或国家名"></label><div id="matches" class="list"></div>',
+      `<label>地名或国家名<input id="lookup" type="search" value="${esc(lookupText)}" placeholder="输入地名或国家名"></label><div class="tabs lookup-filters">${filters.map(f=>button(f,'filter-'+f,f===lookupFilter?'on':'')).join('')}</div><div id="matches" class="list"></div>`,
       '舆图索引',
     );
-    search('');
+    search(lookupText);
     return;
   }
   const sections: Record<string, GovernmentSection[]> = {
@@ -448,7 +476,7 @@ function renderPanel() {
   if (!sets.includes(savedTab)) savedTab = sets[0];
   shell(
     tab,
-    `<div class="tabs">${sets.map((s) => button(s, 'section-' + s, s === savedTab ? 'on' : '')).join('')}</div><div id="government"></div>`,
+    `<div class="tabs">${sets.map((s) => button(s, 'section-' + s, s === savedTab ? 'on' : '')).join('')}</div>${tab==='外交'?envoys(g):''}<div id="government"></div>`,
     '国家事务',
   );
   renderGovernment(
@@ -469,16 +497,23 @@ function renderPanel() {
 function search(q: string) {
   if (!game) return;
   const g = game;
-  const list = g.world.regions
-    .filter((r) => (r.name + g.world.countries[r.owner].name).includes(q))
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  $('matches').innerHTML =
-    list
-      .map(
-        (r) =>
-          `<button class="rowbtn" data-do="loc-${r.id}"><b>${esc(r.name)}</b><small>${esc(g.world.countries[r.owner].name)}</small></button>`,
-      )
-      .join('') || '<p>未找到匹配省区。</p>';
+  const list = g.world.regions.filter(r=>{
+    if(!(r.name+g.world.countries[r.owner].name).includes(q.trim()))return false;
+    if(lookupFilter==='港口')return r.port;
+    if(lookupFilter==='受灾')return !!g.provinces[r.id].disaster;
+    if(lookupFilter==='缺粮')return provinceFood(g,r.id).balance<0;
+    if(lookupFilter==='前线')return r.neighbors.some(id=>{
+      const other=g.world.regions[id].owner;
+      return atWar(g,r.owner,other)&&!hasPact(g,r.owner,other,['truce']);
+    });
+    return true;
+  }).sort((a,b)=>a.name.localeCompare(b.name,'zh'));
+  const pageSize=24, pages=Math.ceil(list.length/pageSize);
+  lookupPage=Math.max(0,Math.min(lookupPage,pages-1));
+  $('matches').innerHTML=list.length?list.slice(lookupPage*pageSize,(lookupPage+1)*pageSize)
+    .map(r=>`<button class="rowbtn" data-do="loc-${r.id}"><b>${esc(r.name)}</b><small>${esc(g.world.countries[r.owner].name)}</small></button>`).join('')+
+    '<div class="actions">'+(lookupPage?button('上一页','lookup-prev'):'')+'<small>第 '+(lookupPage+1)+' / '+pages+' 页 · '+list.length+' 区</small>'+
+    (lookupPage+1<pages?button('下一页','lookup-next'):'')+'</div>':'<p>未找到匹配省区。</p>';
 }
 function perform(a: Action) {
   if (!game) return;
@@ -493,6 +528,7 @@ function perform(a: Action) {
 function next() {
   if (!game) return;
   const before = game.victory || game.story?.ending;
+  const oldDecision=storyDecision(game)?.id;
   endTurn(game);
   soundSeason(game.turn);
   persist();
@@ -508,6 +544,8 @@ function next() {
         button('继续经营', 'close-dialog', 'primary') +
         '</div>',
     );
+  else if(game.story && storyDecision(game)?.id && storyDecision(game)?.id!==oldDecision)
+    dialog('待批奏议',decisionCard(game),'中书');
 }
 function pause() {
   if (!game) return;
@@ -600,6 +638,15 @@ document.addEventListener('click', (e) => {
   const b = (e.target as Element).closest<HTMLElement>('[data-do]');
   if (!b) return;
   const id = b.dataset.do!;
+  if(id==='story-choice'&&game){
+    if(modal.open)closeDialog();
+    perform({type:'storyChoice',event:b.dataset.event!,choice:b.dataset.choice!});return;
+  }
+  if(id==='legend'){
+    dialog('舆图图例','<dl class="map-key"><dt>⚑　军团</dt><dd>深绿旗为本国，诸国各用本国颜色。放大显示同地合计兵力，点省区查看各军团。</dd><dt>⇢　行军</dt><dd>虚线箭头指向军令目标。放大可见细褐点线连接相邻省区的陆路。</dd><dt>!　粮荒</dt><dd>朱红叹号标出本季存粮与收成不足以支付消耗的省区。</dd><dt>◆　任务</dt><dd>金色菱形标出本章地标。灰纸色陆地位于历史战区以外。</dd></dl>','舆图');return;
+  }
+  if(id.startsWith('filter-')){lookupFilter=id.slice(7);lookupPage=0;renderPanel();return;}
+  if(id==='lookup-next'||id==='lookup-prev'){lookupPage+=id==='lookup-next'?1:-1;search(lookupText);panel.querySelector('.scroll')?.scrollTo(0,0);return;}
   if (id === 'close-dialog') {
     closeDialog();
     return;
@@ -801,6 +848,8 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('change', (e) => {
   const t = e.target as HTMLInputElement;
+  if(scene==='preview' && t.id==='kind')
+    panel.querySelectorAll<HTMLElement>('[data-random-only]').forEach(el=>el.hidden=t.value!=='random');
   if (scene === 'preview' && t.id === 'adapt') {
     adapted = t.value === 'true';
     player = 0;
@@ -822,7 +871,7 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('input', (e) => {
   const t = e.target as HTMLInputElement;
-  if (t.id === 'lookup') search(t.value);
+  if (t.id === 'lookup') {lookupText=t.value;lookupPage=0;search(lookupText);}
   if (['op', 'res', 'val'].includes(t.id)) editPreview();
 });
 document.addEventListener('keydown', (e) => {

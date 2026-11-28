@@ -3,7 +3,12 @@ import {
   previewOrder,
   provinceFood,
   researchItems,
+  researchEffects,
+  tradeUnitPrice,
   treatyNames,
+  diplomaticStatus,
+  personality,
+  reputation,
   tradeRoute,
   type Game,
   type Action,
@@ -166,13 +171,20 @@ export function renderGovernment(
       '开仓赈济',
     );
   if (section === '条约') {
-    html = form(
+    const partners:Pair[]=foreign.map(([v,name])=>[v,name+' · '+diplomaticStatus(g,g.player,+v)+' · 关系 '+n.relations[+v]]);
+    html = '<p class="hint">本国信誉 '+reputation(n)+'。履约逐季增进关系，毁约会降低各国信任。</p>';
+    html += form(
       '外交提案',
-      select('对方国家', 'partner', foreign, partner) +
-        select('提案', 'kind', Object.entries(treatyNames), 'trade'),
-      'treaty',
-      '派遣使节',
+      select('对方国家', 'partner', partners, partner) +
+        select('提案', 'kind', Object.entries(treatyNames), 'trade') +
+        '<div data-peace-terms hidden>'+number('向对方赔款（金）','indemnity',0,0)+
+        select('割让沿边省区','cede',[[-1,'不割地'],...mine],-1)+'</div>',
+      'treaty', '派遣使节',
     );
+    html += form('战和决断',select('对方国家','partner',partners,partner)+
+      select('国书','decision',[['declare','宣战'],['breakPact','解除双方条约']]),'foreign-policy','签发国书');
+    html += '<h3>列国形势</h3>'+foreign.map(([v,name])=>'<div class="reportline">'+esc(name)+' · '+personality(g,+v)+' · '+
+      diplomaticStatus(g,g.player,+v)+' · 关系 '+n.relations[+v]+' · 信誉 '+reputation(g.nations[+v])+'</div>').join('');
     html +=
       '<h3>生效中的条约</h3>' +
       g.treaties
@@ -209,7 +221,7 @@ export function renderGovernment(
         .filter((t) => t.buyer === g.player || t.seller === g.player)
         .map(
           (t) =>
-            `<div class="card"><p>${esc(countries[t.seller].name)} → ${esc(countries[t.buyer].name)}　${t.resource === 'grain' ? '粮食' : '物资'} ${t.amount}　余 ${t.remaining} 季</p><small>${t.blocked === null ? '线路畅通' : '线路中断'}</small>${t.blocked !== null && regions[t.blocked] ? ` <button type="button" data-target="${t.blocked}">定位断点 · ${esc(regions[t.blocked].name)}</button>` : ''}</div>`,
+            `<div class="card"><p>${esc(countries[t.seller].name)} → ${esc(countries[t.buyer].name)}　${t.resource === 'grain' ? '粮食' : '物资'} ${t.amount}　余 ${t.remaining} 季</p><small>现价每单位 ${tradeUnitPrice(g,t.buyer,t.seller,t.resource)} 金 · ${t.blocked === null ? '线路畅通' : '线路中断'}</small>${t.blocked !== null && regions[t.blocked] ? ` <button type="button" data-target="${t.blocked}">定位断点 · ${esc(regions[t.blocked].name)}</button>` : ''}</div>`,
         )
         .join('');
   }
@@ -234,6 +246,7 @@ export function renderGovernment(
           select('命令', 'mission', [
             ['move', '跨季行军'],
             ['defend', '就地防守'],
+            ['merge', '合并同省驻军'],
           ]) +
           select('目的地', 'target', all, selected < 0 ? undefined : selected),
         'army',
@@ -242,10 +255,11 @@ export function renderGovernment(
   }
   if (section === '科技') {
     const lines = ['农政', '水利', '军务', '商贸'];
+    const benefits=['每级基础收成 +7%，各省仓容 +8。','每级减轻灾情强度 3.5%。','每级军团战力 +5%，降低行军口粮。','每级单约运量 +15，各省市场每级税入 +1 金。'];
     html += researchItems
       .map(
         (items, i) =>
-          `<div class="card"><h3>${lines[i]}　${n.tech[i]} / 6</h3><p>${items.map((v, j) => (j < n.tech[i] ? '✓ ' + v : v)).join(' · ')}</p>${n.studying === i ? '<small>正在研究</small>' : ''}</div>`,
+          `<details class="card"${(n.studying??0)===i?' open':''}><summary>${lines[i]}　${n.tech[i]} / 6　${n.studying===i?'在研 · ':''}${items[n.tech[i]]??'已完成'}</summary><p class="hint">${benefits[i]}</p><ol>${items.map((v,j)=>'<li><b>'+(j<n.tech[i]?'✓ ':'')+v+'</b> · '+researchEffects[i][j]+'</li>').join('')}</ol></details>`,
       )
       .join('');
     html += form(
@@ -263,19 +277,16 @@ export function renderGovernment(
     );
   }
   if (section === '人才') {
-    html = talentRoster(g) + form(
+    const schools=own.reduce((sum,r)=>sum+g.provinces[r.id].buildings.school,0);
+    const note='<p class="hint">学校共 '+schools+' 级，每季参与研究最多 6 级、育才最多 4 级。教育拨款另计。</p>';
+    html = talentRoster(g) + note + (n.schooling?form('在读学席',
+      '<p>'+focuses[n.schooling.focus]+' · 进度 '+n.schooling.progress+' / 8</p>',
+      'cancelTraining','停办学席'):form(
       '开设学舍',
-      select('培养方向', 'focus', Object.entries(focuses)) +
-        (n.schooling
-          ? '<p>在学 · ' +
-            focuses[n.schooling.focus] +
-            '　进度 ' +
-            n.schooling.progress +
-            '</p>'
-          : ''),
+      select('培养方向', 'focus', Object.entries(focuses)),
       'train',
       '开始培养',
-    );
+    ));
   }
   host.innerHTML = html;
   if(section==='人才'){
@@ -314,12 +325,13 @@ export function renderGovernment(
         };
       case 'relief':
         return { type: 'relief', regions: ids() };
-      case 'treaty':
-        return {
-          type: 'treaty',
-          kind: s('kind') as Pact,
-          partner: num('partner'),
-        };
+      case 'foreign-policy':
+        return {type:s('decision')==='declare'?'declare':'breakPact',partner:num('partner')};
+      case 'treaty':{
+        const kind=s('kind') as Pact,cede=num('cede');
+        return {type:'treaty',kind,partner:num('partner'),
+          ...(kind==='peace'?{indemnity:num('indemnity'),...(cede>=0?{cede}:{})}:{})};
+      }
       case 'trade':
         return {
           type: 'trade',
@@ -339,17 +351,25 @@ export function renderGovernment(
       case 'army':
         return s('mission') === 'move'
           ? { type: 'move', army: num('army'), target: num('target') }
-          : { type: 'defend', army: num('army') };
+          : { type: s('mission')==='merge'?'merge':'defend', army: num('army') };
       case 'research':
         return { type: 'research', line: num('line') };
       case 'train':
         return { type: 'train', focus: s('focus') as Focus };
+      case 'cancelTraining':
+        return {type:'cancelTraining'};
 
     }
   }
   function preview(f: HTMLFormElement) {
     const a = command(f);
     if (!a) return;
+    const peaceTerms=f.querySelector<HTMLElement>('[data-peace-terms]');
+    if(peaceTerms)peaceTerms.hidden=!(a.type==='treaty'&&a.kind==='peace');
+    if(f.dataset.form==='army'){
+      const target=f.querySelector('[name="target"]')?.closest('label');
+      if(target)target.hidden=a.type!=='move';
+    }
     const p = previewOrder(g, a);
     const detail = f.querySelector<HTMLElement>('.previewline')!;
     let detailText = p.message;

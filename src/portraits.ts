@@ -50,7 +50,7 @@ export function talentRoster(g: Game) {
   return `<div class="roster-heading"><h3>在籍人才</h3><small>${talents.length} 人</small></div><div class="talent-roster">${talents
     .map(
       (t) =>
-        `<button type="button" class="talent-card" data-inspect-talent="${t.id}" aria-label="查看${esc(t.name)}并任命"><span class="portrait-thumb">${art(g, t)}</span><span class="talent-caption"><b>${esc(t.name)}</b><small>${discipline[t.focus]} · ${position[t.role]}</small></span></button>`,
+        `<button type="button" class="talent-card" data-inspect-talent="${t.id}" aria-label="查看${esc(t.name)}并任命"><span class="portrait-thumb">${art(g, t)}</span><span class="talent-caption"><b>${esc(t.name)}</b><small>${discipline[t.focus]} · ${position[t.role]} · 第 ${t.retire} 季致仕</small></span></button>`,
     )
     .join('')}</div>`;
 }

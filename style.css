@@ -774,3 +774,11 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
 #hud > .top, #hud > .tools, #hud > .mapbar {
   pointer-events: auto;
 }
+
+.net { margin-left:.22em; font-size:.71em; color:#d9c796; white-space:nowrap }
+.field-notes,.memorial { border-left:3px solid #99773c; padding:.5rem .7rem; margin:.4rem 0 }
+.decision { display:block; text-align:left; width:100%; margin-top:.4rem }
+.decision small { display:block; margin-top:.15rem }
+.map-key dt { font-weight:650; color:#534d30 }
+.map-key dd { margin: .12rem 0 .65rem 1.6rem }
+.lookup-filters { flex-wrap:wrap }
