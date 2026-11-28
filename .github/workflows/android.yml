@@ -19,7 +19,8 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - run: npm ci --no-audit --no-fund && npm test
-      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
       - run: ./gradlew :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -82,7 +83,8 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - run: npm ci --no-audit --no-fund
-      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Sign both APKs with the release identity
         env:
           KEY_DATA: ${{ secrets.ATLAS_KEYSTORE_BASE64 }}
