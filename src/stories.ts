@@ -1,4 +1,4 @@
-import {hasPact,seat,supplyRoute,tradeUnitPrice,downstreamRegion,provinceFood,type Game,type Objective,type Trade,type Result} from './rules.js';
+import {hasPact,seat,supplyRoute,tradeUnitPrice,downstreamRegion,provinceFood,type Game,type Objective,type Trade} from './rules.js';
 import {currentDecision,resolveDecision} from './council.js';
 export type StoryId='tutorial'|'jiuchuan'|'changping'|'dingzu'|'duhai';
 export interface Chronicle {
