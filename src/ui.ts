@@ -15,6 +15,7 @@ import {
 import { esc, button, opts, names, stat } from './ui-parts.js';
 import {talentDossier,bindAppointment} from './portraits.js';
 import { describeSupply } from './supply-view.js';
+import { soundControls, soundSeason, playCue } from './audio.js';
 import { AtlasMap, paint } from './atlas-map.js';
 import { save, savedGames } from './save.js';
 import { renderGovernment, type GovernmentSection } from './government.js';
@@ -136,7 +137,7 @@ function home() {
     const s = savedGames();
     last = s.current ?? s.previous;
   } catch {}
-  hud.innerHTML = `<div class="landing"><div class="brand-lockup">${brandMark}<div><h1>万国舆图</h1><p class="strap">单人大战略 · 四季国政</p></div></div><div class="entries">${entries.map(([, name, desc, id], i) => `<button class="entry ${!i ? 'primary' : ''}" data-do="${id}" data-testid="${id}"><span class="entry-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${menuIcons[id]}"/></svg></span><span><b>${name}</b><small>${desc}</small></span><i>›</i></button>`).join('')}</div><div class="homefoot">${last ? button('继续 · ' + last.world.countries[last.player].name + ' · ' + seasonName(last) + (last.modified ? ' · 曾启用修改器' : ''), 'continue', 'primary') : ''}${button('入门推演', 'tutorial')}${button('图源', 'credits')}</div></div>`;
+  hud.innerHTML = `<div class="landing"><div class="brand-lockup">${brandMark}<div><h1>万国舆图</h1><p class="strap">单人大战略 · 四季国政</p></div></div><div class="entries">${entries.map(([, name, desc, id], i) => `<button class="entry ${!i ? 'primary' : ''}" data-do="${id}" data-testid="${id}"><span class="entry-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${menuIcons[id]}"/></svg></span><span><b>${name}</b><small>${desc}</small></span><i>›</i></button>`).join('')}</div><div class="homefoot">${last ? button('继续 · ' + last.world.countries[last.player].name + ' · ' + seasonName(last) + (last.modified ? ' · 曾启用修改器' : ''), 'continue', 'primary') : ''}${button('入门推演', 'tutorial')}${button('图源', 'credits')}${button('声音', 'audio-settings')}</div></div>`;
 }
 function storiesMenu() {
   dialog(
@@ -483,6 +484,7 @@ function perform(a: Action) {
   if (!game) return;
   const r = order(game, a);
   if (r.ok) {
+    playCue('seal');
     persist();
     refresh();
   }
@@ -492,6 +494,7 @@ function next() {
   if (!game) return;
   const before = game.victory || game.story?.ending;
   endTurn(game);
+  soundSeason(game.turn);
   persist();
   tab = '国报';
   refresh();
@@ -514,7 +517,7 @@ function pause() {
   } catch {}
   dialog(
     '暂停推演',
-    `<div class="card"><h3>${esc(game.world.countries[game.player].name)}　·　${esc(seasonName(game))}</h3><p>${game.story ? storyTitle(game.story.id) : '自由模式'}　${game.modified ? '曾启用修改器' : '常规存档'}</p></div><div class="actions">${button('继续推演', 'close-dialog', 'primary')}${button('立即保存', 'save')}${button('资源修改器', 'editor')}${button('返回书案', 'to-title')}</div>${older ? `<p class="hint">上一份存档 · ${esc(older.world.countries[older.player].name)}　${esc(seasonName(older))}　${older.modified ? '曾启用修改器' : ''}</p>${button('读取上一份', 'recover')}` : ''}<p class="hint">每次下令与换季会轮换两份本机存档。清除应用数据会删除两份存档。</p>`,
+    `<div class="card"><h3>${esc(game.world.countries[game.player].name)}　·　${esc(seasonName(game))}</h3><p>${game.story ? storyTitle(game.story.id) : '自由模式'}　${game.modified ? '曾启用修改器' : '常规存档'}</p></div><div class="actions">${button('继续推演', 'close-dialog', 'primary')}${button('立即保存', 'save')}${button('资源修改器', 'editor')}${button('声音', 'audio-settings')}${button('返回书案', 'to-title')}</div>${older ? `<p class="hint">上一份存档 · ${esc(older.world.countries[older.player].name)}　${esc(seasonName(older))}　${older.modified ? '曾启用修改器' : ''}</p>${button('读取上一份', 'recover')}` : ''}<p class="hint">每次下令与换季会轮换两份本机存档。清除应用数据会删除两份存档。</p>`,
   );
 }
 function editor(setup: boolean) {
@@ -599,6 +602,10 @@ document.addEventListener('click', (e) => {
   const id = b.dataset.do!;
   if (id === 'close-dialog') {
     closeDialog();
+    return;
+  }
+  if (id === 'audio-settings') {
+    dialog('声音', soundControls());
     return;
   }
   if (id === 'full-credits') {

@@ -90,8 +90,17 @@ class AtlasActivity : Activity() {
         super.onWindowFocusChanged(focus)
         if (focus) fullscreen()
     }
-    override fun onResume() { super.onResume(); atlas.onResume() }
-    override fun onPause() { atlas.onPause(); super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        atlas.onResume()
+        atlas.evaluateJavascript("window.dispatchEvent(new Event('atlas-audio-resume'))", null)
+    }
+
+    override fun onPause() {
+        atlas.evaluateJavascript("window.dispatchEvent(new Event('atlas-audio-pause'))", null)
+        atlas.onPause()
+        super.onPause()
+    }
     private fun dispatchGameBack() {
         atlas.evaluateJavascript("window.dispatchEvent(new Event('atlas-back', {cancelable:true}))") {
             if (it == "true") finish()
