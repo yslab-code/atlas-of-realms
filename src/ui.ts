@@ -1,0 +1,811 @@
+// Menu, scenario setup, save/load and navigation between the map and government panels.
+import { generateWorld, type World, type WorldOptions } from './world.js';
+import {
+  createGame,
+  endTurn,
+  objectives,
+  provinceFood,
+  supplyRoute,
+  seat,
+  hasPact,
+  order,
+  seasonName,
+  type Action,
+  type Game,
+  type Options,
+  type Resource,
+} from './rules.js';
+import { esc, button, opts, names, stat } from './ui-parts.js';
+import { AtlasMap, paint } from './atlas-map.js';
+import { save, savedGames } from './save.js';
+import { renderGovernment, type GovernmentSection } from './government.js';
+const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
+  document.getElementById(id) as T;
+const hud = $('hud'),
+  panel = $('panel'),
+  dock = $('dock'),
+  modal = $<HTMLDialogElement>('modal'),
+  stage = $('stage');
+
+const sources = `<h3>海陆与疆域</h3><p>海陆轮廓引用 Natural Earth 公有领域数据。历史疆域引用 Seshat Cliopatria（CC BY 4.0），经裁切、栅格化与战略区概化。航路和省界供游戏推演使用。</p><p class="hint">历史剧本的后续政局由本局规则推演，平行改编及自由模式使用虚构势力。</p><details><summary>资料地址与许可</summary><p>Natural Earth · naturalearthdata.com<br>Seshat Cliopatria · github.com/Seshat-Global-History-Databank/cliopatria<br>知识共享署名 4.0 · creativecommons.org/licenses/by/4.0/</p></details>`;
+const stories = {
+  jiuchuan: ['九川春秋', '断漕、开关、会盟，三章继承同一国家。'],
+  changping: ['长平前夜', '公元前 260 年，赵国能否撑过上党的粮运危机？'],
+  dingzu: ['鼎足山河', '公元 250 年，在汉中补给、蜀中人口与吴国盟约之间取舍。'],
+  duhai: ['渡海之约', '在海峡、河渡或山口，重新接通两地的贸易与救援。'],
+} as const;
+type StoryId = keyof typeof stories | 'tutorial';
+const storyTitle = (id: StoryId) =>
+  id === 'tutorial' ? '石门粮道' : stories[id][0];
+const worlds = {
+  random: '随机世界',
+  east: '架空东方',
+  asia: '亚洲',
+  europe: '欧洲',
+  china: '中国历史地理',
+  global: '全球',
+  parallel: '平行宇宙',
+};
+type Kind = keyof typeof worlds;
+const seasons = {
+  unity: '统一胜利',
+  trade: '商贸胜利',
+  score: '200 季综合国力',
+  sandbox: '无期限沙盒',
+};
+let scene: 'home' | 'preview' | 'game' = 'home',
+  world: World,
+  game: Game | null = null,
+  selected = -1,
+  tab = '',
+  savedTab: GovernmentSection = '治理',
+  terrain = false;
+let chosenStory: StoryId | undefined,
+  adapted = false,
+  player = 0,
+  mode: Options['victory'] = 'score',
+  kind: Kind = 'random',
+  style: 'continent' | 'islands' = 'continent',
+  size = 320,
+  nations = 24,
+  ratio = 0.55,
+  disaster = 1,
+  seed = 0;
+let enabled = false,
+  wasEnabled = false,
+  changes: Partial<Record<Resource, number>> = {},
+  draft: Game | null = null;
+const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0],
+  map = new AtlasMap($<HTMLCanvasElement>('atlas'), pick);
+let toastTimer = 0;
+export function toast(text: string) {
+  $('toast').textContent = text;
+  $('toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(
+    () => $('toast').classList.remove('show'),
+    3200,
+  );
+}
+function persist() {
+  if (!game) return false;
+  try {
+    save(game);
+    return true;
+  } catch (e) {
+    toast(
+      '存档写入失败，请检查设备可用空间。' +
+        (e instanceof Error ? e.message : ''),
+    );
+    return false;
+  }
+}
+function dialog(title: string, body: string, tag = '万国舆图') {
+  modal.innerHTML = `<div class="dialoghead"><div><small>${esc(tag)}</small><h2>${esc(title)}</h2></div>${button('×', 'close-dialog', 'close')}</div><div class="scroll">${body}</div>`;
+  if (!modal.open) {
+    if (modal.showModal) modal.showModal();
+    else modal.setAttribute('open', '');
+  }
+}
+function closeDialog() {
+  if (modal.close) modal.close();
+  else modal.removeAttribute('open');
+}
+function shell(title: string, content: string, tag = '政务院') {
+  panel.classList.toggle('report', tab === '国报');
+  panel.hidden = false;
+  panel.innerHTML = `<div class="panelhead"><div><small>${esc(tag)}</small><h2>${esc(title)}</h2></div>${button('×', 'close-panel', 'close')}</div><div class="scroll">${content}</div>`;
+}
+function home() {
+  scene = 'home';
+  stage.className = '';
+  tab = '';
+  game = null;
+  draft = null;
+  panel.hidden = dock.hidden = true;
+  closeDialog();
+  const sample = generateWorld({
+    kind: 'east',
+    seed: 1928,
+    size: 132,
+    nations: 10,
+  });
+  map.setWorld(sample, 0.2);
+  map.territoryView(false);
+  hud.className = 'home';
+  const entries = [
+    ['故', '故事模式', '选择剧本，改写一段历史', 'home-story'],
+    ['舆', '生成随机世界', '绘制新大陆，选择任一国家', 'home-random'],
+    ['图', '选择预设地图', '从六类底图开始自由推演', 'home-preset'],
+  ];
+  let last: Game | null = null;
+  try {
+    const s = savedGames();
+    last = s.current ?? s.previous;
+  } catch {}
+  hud.innerHTML = `<div class="landing"><div class="folio">一部可推演的历史地图册</div><h1>万国舆图</h1><p class="strap">单人大战略 · 四季国政</p><div class="entries">${entries.map(([icon, name, desc, id], i) => `<button class="entry ${!i ? 'primary' : ''}" data-do="${id}" data-testid="${id}"><em><span>${icon}</span></em><span><b>${name}</b><small>${desc}</small></span><i>›</i></button>`).join('')}</div><div class="homefoot">${last ? button('继续 · ' + last.world.countries[last.player].name + ' · ' + seasonName(last) + (last.modified ? ' · 曾启用修改器' : ''), 'continue', 'primary') : ''}${button('入门推演', 'tutorial')}${button('图源', 'credits')}</div></div>`;
+}
+function storiesMenu() {
+  dialog(
+    '选择故事',
+    Object.entries(stories)
+      .map(
+        ([k, s]) =>
+          `<button class="entry" style="width:100%;margin:.4rem 0" data-do="story-${k}"><em><span>卷</span></em><span><b>${s[0]}</b><small>${s[1]}</small></span><i>›</i></button>`,
+      )
+      .join(''),
+    '故事模式',
+  );
+}
+function openSetup(id: StoryId | undefined, preset = false) {
+  chosenStory = id;
+  adapted = false;
+  player = 0;
+  seed = id
+    ? id === 'tutorial'
+      ? 8
+      : id === 'jiuchuan'
+        ? 913
+        : id === 'changping'
+          ? 260
+          : id === 'dingzu'
+            ? 250
+            : 718
+    : rnd();
+  kind = preset ? 'east' : 'random';
+  style = 'continent';
+  size = 320;
+  nations = 24;
+  ratio = 0.55;
+  disaster = 1;
+  mode = id ? 'sandbox' : 'score';
+  enabled = false;
+  wasEnabled = false;
+  changes = {};
+  closeDialog();
+  generate();
+}
+function generate() {
+  const scenario: WorldOptions['scenario'] =
+    chosenStory && !adapted
+      ? (
+          {
+            jiuchuan: 'jiuchuan',
+            changping: 'changping',
+            dingzu: 'sanguo',
+            duhai: 'crossing',
+            tutorial: 'tutorial',
+          } as const
+        )[chosenStory]
+      : undefined;
+  const historicalKind: Kind =
+    chosenStory === 'changping' || chosenStory === 'dingzu'
+      ? 'china'
+      : chosenStory === 'jiuchuan'
+        ? 'east'
+        : 'parallel';
+  world = generateWorld({
+    kind: scenario ? historicalKind : kind,
+    style,
+    size,
+    nations,
+    landRatio: ratio,
+    disasters: disaster,
+    seed,
+    scenario,
+  });
+  player = Math.min(player, world.countries.length - 1);
+  scene = 'preview';
+  stage.className = 'preview';
+  hud.className = '';
+  dock.hidden = true;
+  map.setWorld(world, 0.35);
+  map.territoryView(terrain);
+  map.highlight(world.countries[player].capital);
+  drawSetup();
+}
+function drawSetup() {
+  const locked = !!chosenStory && !adapted;
+  panel.classList.remove('report');
+  hud.innerHTML = `<div class="top">${button('‹ 书案', 'home')}<strong>${chosenStory ? storyTitle(chosenStory) : worlds[kind]}</strong><span class="time">${world.regions.length} 区 · ${world.countries.length} 国</span>${button('资源修改器', 'setup-editor')}${button('开始推演', 'start-game', 'next')}</div><div class="mapbar">${button(terrain ? '地形图' : '势力图', 'layer')}${button('−', 'zoom-out')}${button('＋', 'zoom-in')}</div>`;
+  const setting =
+    chosenStory && chosenStory !== 'tutorial'
+      ? `<label>故事世界<select id="adapt">${opts(
+          [
+            ['false', '原版世界'],
+            ['true', '平行改编 · 架空故事'],
+          ],
+          String(adapted),
+        )}</select></label>`
+      : '';
+  const settings = locked
+    ? ''
+    : `<div class="grid"><label>底图<select id="kind">${opts(Object.entries(worlds), kind)}</select></label><label>地形样式<select id="style">${opts(
+        [
+          ['continent', '大陆'],
+          ['islands', '群岛'],
+        ],
+        style,
+      )}</select></label><label>战略区<select id="size">${opts(
+        [
+          [80, '80 区'],
+          [160, '160 区'],
+          [320, '320 区'],
+          [480, '480 区'],
+        ],
+        size,
+      )}</select></label><label>国家数<input id="nations" type="number" min="2" max="32" value="${nations}"></label><label>陆地比例<select id="ratio">${opts(
+        [
+          [0.3, '30%'],
+          [0.45, '45%'],
+          [0.55, '55%'],
+          [0.7, '70%'],
+          [0.85, '85%'],
+        ],
+        ratio,
+      )}</select></label><label>灾害频率<select id="disaster">${opts(
+        [
+          [0, '关闭'],
+          [1, '正常'],
+          [2, '频繁'],
+        ],
+        disaster,
+      )}</select></label></div><label>世界种子<input type="number" min="0" max="4294967295" id="seed" value="${world.seed}"></label><div class="actions">${button('应用设置', 'apply-map')}${button('随机种子', 'reroll')}${button('一键随机', 'random-settings')}${button('复制种子', 'copy-seed')}</div>`;
+  panel.hidden = false;
+  panel.innerHTML = `<div class="panelhead"><div><small>${chosenStory ? '故事模式' : '自由模式'}</small><h2>开局舆图</h2></div></div><div class="scroll">${setting}${settings}<label>执政国家<select id="country">${opts(
+    (locked ? world.countries.slice(0, 1) : world.countries).map((c) => [
+      c.id,
+      c.name,
+    ]),
+    player,
+  )}</select></label>${!chosenStory ? `<label>胜利条件<select id="win">${opts(Object.entries(seasons), mode)}</select></label>` : ''}<p class="hint">${locked ? '原版剧本已指定开局势力。' : '可点选地图上的省区选择所属国家。'}${enabled ? ' 已启用资源修改器。' : ''}</p></div>`;
+}
+function readSetup() {
+  if ($('kind')) {
+    kind = $<HTMLSelectElement>('kind').value as Kind;
+    style = $<HTMLSelectElement>('style').value as typeof style;
+    size = +$<HTMLSelectElement>('size').value;
+    nations = Math.max(
+      2,
+      Math.min(32, Math.round(+$<HTMLInputElement>('nations').value || 24)),
+    );
+    ratio = +$<HTMLSelectElement>('ratio').value;
+    disaster = +$<HTMLSelectElement>('disaster').value;
+    seed = Number($<HTMLInputElement>('seed').value) >>> 0;
+  }
+}
+function initial() {
+  return createGame(world, {
+    player,
+    story: chosenStory,
+    adapted,
+    victory: mode,
+    disaster: disaster / 2,
+  });
+}
+function begin() {
+  const g = initial();
+  if (wasEnabled || enabled || Object.keys(changes).length) {
+    order(g, { type: 'modifier', enabled: true });
+    for (const [k, v] of Object.entries(changes))
+      order(g, { type: 'edit', resource: k as Resource, value: v! });
+    if (!enabled) order(g, { type: 'modifier', enabled: false });
+  }
+  adopt(g);
+  persist();
+}
+function adopt(g: Game) {
+  game = g;
+  scene = 'game';
+  stage.className = '';
+  tab = g.story ? '任务' : '国报';
+  selected = -1;
+  dock.hidden = true;
+  closeDialog();
+  map.setWorld(g.world);
+  map.territoryView(terrain);
+  refresh();
+}
+function openGame(previous = false) {
+  try {
+    const saves = savedGames(),
+      g = previous ? saves.previous : (saves.current ?? saves.previous);
+    if (!g) {
+      toast('未找到可读取的存档');
+      return;
+    }
+    adopt(g);
+  } catch {
+    toast('无法读取本机存档');
+  }
+}
+function pick(id: number) {
+  if (scene === 'preview') {
+    if (!chosenStory || adapted) {
+      player = world.regions[id].owner;
+      map.highlight(id);
+      drawSetup();
+    }
+    return;
+  }
+  if (scene === 'game') {
+    selected = id;
+    map.highlight(id);
+    renderDock();
+  }
+}
+function locate(id: number) {
+  if (!game || !game.world.regions[id]) return;
+  selected = id;
+  map.focus(id);
+  renderDock();
+}
+function renderDock() {
+  if (!game || selected < 0) {
+    dock.hidden = true;
+    stage.classList.remove('hasdock');
+    return;
+  }
+  const g = game,
+    r = g.world.regions[selected],
+    p = g.provinces[selected],
+    c = g.world.countries[r.owner];
+  stage.classList.add('hasdock');
+  dock.hidden = false;
+  const food = provinceFood(g, selected);
+  const origin = seat(g, g.player);
+  const route = supplyRoute(g, g.player, origin, selected);
+  const access = route.length
+    ? '都城通路畅通'
+    : p.disaster?.kind === '洪水'
+      ? '洪水阻断本区道路'
+      : !hasPact(g, g.player, r.owner, ['passage', 'trade', 'alliance'])
+        ? '缺少与' + c.name + '的通行、通商或同盟条约'
+        : '沿途有灾害或缺少过境条约';
+  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', p.tax < 0 ? '沿用全国' : p.tax)}</div><p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}</p>${r.owner === g.player ? button('治理本区', 'go-local') : button('与该国交涉', 'go-diplomacy')}</div>`;
+}
+function refresh() {
+  if (!game) return;
+  const g = game,
+    n = g.nations[g.player];
+  hud.className = '';
+  hud.innerHTML = `<div class="top"><b>${esc(g.world.countries[g.player].name)}</b><span class="time">${esc(seasonName(g))}　·　${g.turn} 季</span><div class="stores">${(Object.keys(names) as Resource[]).map((k) => `<span><i>${names[k]}</i> ${esc(n[k])}</span>`).join('')}</div>${button('暂停', 'pause')}${button('下一季 ›', 'next-turn', 'next')}</div><nav class="tools" aria-label="国家事务">${['国报', '政务', '外交', '军务', '学府', '任务', '查找'].map((t) => button(t, 'tab-' + t, t === tab ? 'active' : '')).join('')}</nav><div class="mapbar">${button(terrain ? '地形图' : '势力图', 'layer')}${button('全图', 'fit')}${button('−', 'zoom-out')}${button('＋', 'zoom-in')}</div>`;
+  renderPanel();
+  renderDock();
+  map.setGame(g);
+}
+function renderPanel() {
+  if (!game || !tab) {
+    panel.hidden = true;
+    return;
+  }
+  const g = game;
+  if (tab === '国报') {
+    const inbox = g.offers
+      .map(
+        (o) =>
+          `<div class="card"><h3>${esc(g.world.countries[o.from].name)}来使</h3><p>${esc(o.label)}　答复期限为第 ${o.expires} 季。</p><div class="actions">${button('接受', 'accept-' + o.id, 'primary')}${button('婉拒', 'reject-' + o.id)}</div></div>`,
+      )
+      .join('');
+    const foreign = g.forecast
+      .map(
+        (f) =>
+          `<button class="rowbtn" data-do="loc-${f.region}">${esc(g.world.regions[f.region].name)} · ${esc(f.kind)}预警 <span>⌖</span></button>`,
+      )
+      .join('');
+    shell(
+      '季度国报',
+      `${inbox}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
+      '第 ' + g.turn + ' 季',
+    );
+    return;
+  }
+  if (tab === '任务') {
+    const os = objectives(g);
+    shell(
+      g.story ? storyTitle(g.story.id) : '胜利条件',
+      `${g.story ? `<div class="card"><h3>${g.story.adapted ? '平行改编 · 架空故事' : '原版世界'}　·　第 ${g.story.chapter} 章</h3><p>${g.story.adapted ? '故事目标已按本局地理重新选取。' : g.story.id === 'tutorial' ? '恢复粮道，可与邻国签约或派军控制关隘。' : esc(stories[g.story.id as keyof typeof stories]?.[1] ?? '')}　期限为第 ${g.story.deadline} 季。</p></div>` : ''}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${o.current} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map((i) => button(g.world.regions[i].name, 'loc-' + i)).join('')}</div></div>`).join('')}${!g.story ? '<p>' + esc(seasons[g.mode]) + '　连续达标 ' + g.streak + ' 季。</p>' : ''}`,
+      '推演目标',
+    );
+    return;
+  }
+  if (tab === '查找') {
+    shell(
+      '查找省区',
+      '<label>地名或国家名<input id="lookup" type="search" placeholder="输入地名或国家名"></label><div id="matches" class="list"></div>',
+      '舆图索引',
+    );
+    search('');
+    return;
+  }
+  const sections: Record<string, GovernmentSection[]> = {
+    政务: ['治理', '工程', '赈济'],
+    外交: ['条约', '贸易'],
+    军务: ['军团'],
+    学府: ['科技', '人才'],
+  };
+  const sets = sections[tab];
+  if (!sets) return;
+  if (!sets.includes(savedTab)) savedTab = sets[0];
+  shell(
+    tab,
+    `<div class="tabs">${sets.map((s) => button(s, 'section-' + s, s === savedTab ? 'on' : '')).join('')}</div><div id="government"></div>`,
+    '国家事务',
+  );
+  renderGovernment(
+    $('government'),
+    g,
+    savedTab,
+    selected,
+    (a) => perform(a),
+    locate,
+  );
+}
+function search(q: string) {
+  if (!game) return;
+  const g = game;
+  const list = g.world.regions
+    .filter((r) => (r.name + g.world.countries[r.owner].name).includes(q))
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+  $('matches').innerHTML =
+    list
+      .map(
+        (r) =>
+          `<button class="rowbtn" data-do="loc-${r.id}"><b>${esc(r.name)}</b><small>${esc(g.world.countries[r.owner].name)}</small></button>`,
+      )
+      .join('') || '<p>未找到匹配省区。</p>';
+}
+function perform(a: Action) {
+  if (!game) return;
+  const r = order(game, a);
+  if (r.ok) {
+    persist();
+    refresh();
+  }
+  toast(r.message);
+}
+function next() {
+  if (!game) return;
+  const before = game.victory || game.story?.ending;
+  endTurn(game);
+  persist();
+  tab = '国报';
+  refresh();
+  const result = game.victory || game.story?.ending;
+  if (result && !before)
+    dialog(
+      '推演结局',
+      '<p>' +
+        esc(result) +
+        '</p><div class="actions">' +
+        button('继续经营', 'close-dialog', 'primary') +
+        '</div>',
+    );
+}
+function pause() {
+  if (!game) return;
+  let older: Game | null = null;
+  try {
+    older = savedGames().previous;
+  } catch {}
+  dialog(
+    '暂停推演',
+    `<div class="card"><h3>${esc(game.world.countries[game.player].name)}　·　${esc(seasonName(game))}</h3><p>${game.story ? storyTitle(game.story.id) : '自由模式'}　${game.modified ? '曾启用修改器' : '常规存档'}</p></div><div class="actions">${button('继续推演', 'close-dialog', 'primary')}${button('立即保存', 'save')}${button('资源修改器', 'editor')}${button('返回书案', 'to-title')}</div>${older ? `<p class="hint">上一份存档 · ${esc(older.world.countries[older.player].name)}　${esc(seasonName(older))}　${older.modified ? '曾启用修改器' : ''}</p>${button('读取上一份', 'recover')}` : ''}<p class="hint">每次下令与换季会轮换两份本机存档。清除应用数据会删除两份存档。</p>`,
+  );
+}
+function editor(setup: boolean) {
+  if (setup) {
+    draft = initial();
+    if (enabled || Object.keys(changes).length) {
+      order(draft, { type: 'modifier', enabled: true });
+      for (const [k, v] of Object.entries(changes))
+        order(draft, { type: 'edit', resource: k as Resource, value: v! });
+      order(draft, { type: 'modifier', enabled });
+    }
+  }
+  const g = setup ? draft : game;
+  if (!g) return;
+  const n = g.nations[g.player];
+  dialog(
+    '资源修改器',
+    `<div class="sides"><b>${g.modifier ? '已开启' : '已关闭'}</b>${button(g.modifier ? '关闭修改器' : '开启修改器', 'flip-editor')}</div><p class="hint">开启会标记存档。关闭后保留已确认的数值。</p>${
+      g.modifier
+        ? `<div class="grid"><label>资源<select id="res">${opts(Object.entries(names), 'gold')}</select></label><label>操作<select id="op">${opts(
+            [
+              ['set', '设定为'],
+              ['add', '增加'],
+              ['sub', '减少'],
+            ],
+            'set',
+          )}</select></label></div><label>数值<input id="val" type="number" min="0" step="1" value="${n.gold}"></label><p id="edit-preview" class="previewline"></p>${button('确认修改', 'apply-edit', 'primary')}`
+        : ''
+    }`,
+  );
+  editPreview();
+}
+function editValue() {
+  const g = scene === 'preview' ? draft : game;
+  if (!g || !$('res')) return;
+  const res = $<HTMLSelectElement>('res').value as Resource,
+    old = g.nations[g.player][res],
+    val = $<HTMLInputElement>('val').valueAsNumber,
+    op = $<HTMLSelectElement>('op').value;
+  return {
+    res,
+    old,
+    value: op === 'add' ? old + val : op === 'sub' ? old - val : val,
+    valid: Number.isSafeInteger(val) && val >= 0,
+  };
+}
+function editPreview() {
+  const x = editValue();
+  if (x)
+    $('edit-preview').textContent =
+      names[x.res] +
+      '　' +
+      x.old +
+      ' → ' +
+      (x.valid ? x.value : '请输入非负整数');
+}
+function back() {
+  if (modal.open) {
+    closeDialog();
+    return true;
+  }
+  if (scene === 'preview') {
+    home();
+    return true;
+  }
+  if (scene === 'game') {
+    if (tab) {
+      tab = '';
+      refresh();
+    } else if (selected >= 0) {
+      selected = -1;
+      map.highlight(-1);
+      renderDock();
+    } else pause();
+    return true;
+  }
+  return false;
+}
+document.addEventListener('click', (e) => {
+  const b = (e.target as Element).closest<HTMLElement>('[data-do]');
+  if (!b) return;
+  const id = b.dataset.do!;
+  if (id === 'close-dialog') {
+    closeDialog();
+    return;
+  }
+  if (id === 'credits') {
+    dialog('地图来源与许可', sources);
+    return;
+  }
+  if (id === 'home' || id === 'to-title') {
+    if (scene === 'game' && !persist()) return;
+    home();
+    return;
+  }
+  if (id === 'continue' || id === 'recover') {
+    openGame(id === 'recover');
+    return;
+  }
+  if (id === 'home-story') {
+    storiesMenu();
+    return;
+  }
+  if (
+    id === 'home-random' ||
+    id === 'home-preset' ||
+    id === 'tutorial' ||
+    id.startsWith('story-')
+  ) {
+    openSetup(
+      id === 'tutorial'
+        ? 'tutorial'
+        : id.startsWith('story-')
+          ? (id.slice(6) as StoryId)
+          : undefined,
+      id === 'home-preset',
+    );
+    return;
+  }
+  if (id === 'start-game') {
+    begin();
+    return;
+  }
+  if (id === 'random-settings') {
+    const roll = (n: number) => rnd() % n;
+    seed = rnd();
+    kind = 'random';
+    size = [80, 160, 320, 480][roll(4)];
+    nations = 2 + roll(31);
+    style = roll(2) ? 'continent' : 'islands';
+    ratio = [0.3, 0.45, 0.55, 0.7, 0.85][roll(5)];
+    disaster = roll(3);
+    generate();
+    return;
+  }
+  if (id === 'apply-map' || id === 'reroll') {
+    readSetup();
+    if (id === 'reroll') seed = rnd();
+    generate();
+    return;
+  }
+  if (id === 'copy-seed') {
+    const val = String(world.seed);
+    if (navigator.clipboard?.writeText)
+      navigator.clipboard.writeText(val).then(
+        () => toast('已复制种子 ' + val),
+        () => toast('世界种子 ' + val),
+      );
+    else toast('世界种子 ' + val);
+    return;
+  }
+  if (id === 'layer') {
+    terrain = !terrain;
+    map.territoryView(terrain);
+    scene === 'preview' ? drawSetup() : refresh();
+    return;
+  }
+  if (id === 'fit') {
+    map.reset();
+    return;
+  }
+  if (id.startsWith('zoom-')) {
+    map.zoom(id === 'zoom-in' ? 1.4 : 1 / 1.4);
+    return;
+  }
+  if (id.startsWith('accept-') || id.startsWith('reject-')) {
+    perform({
+      type: 'answer',
+      offer: Number(id.split('-')[1]),
+      accept: id.startsWith('accept-'),
+    });
+    return;
+  }
+  if (id === 'pause') {
+    pause();
+    return;
+  }
+  if (id === 'save') {
+    if (persist()) toast('已保存本季进度');
+    return;
+  }
+  if (id === 'next-turn') {
+    next();
+    return;
+  }
+  if (id === 'close-panel') {
+    tab = '';
+    refresh();
+    return;
+  }
+  if (id === 'close-dock') {
+    selected = -1;
+    map.highlight(-1);
+    renderDock();
+    return;
+  }
+  if (id.startsWith('tab-')) {
+    const v = id.slice(4);
+    tab = tab === v ? '' : v;
+    refresh();
+    return;
+  }
+  if (id.startsWith('section-')) {
+    savedTab = id.slice(8) as GovernmentSection;
+    renderPanel();
+    return;
+  }
+  if (id.startsWith('loc-')) {
+    locate(+id.slice(4));
+    return;
+  }
+  if (id === 'go-local' || id === 'go-diplomacy') {
+    tab = id === 'go-local' ? '政务' : '外交';
+    savedTab = id === 'go-local' ? '工程' : '条约';
+    refresh();
+    return;
+  }
+  if (id === 'editor' || id === 'setup-editor') {
+    editor(scene === 'preview');
+    return;
+  }
+  if (id === 'flip-editor') {
+    const setup = scene === 'preview',
+      g = setup ? draft : game;
+    if (!g) return;
+    order(g, { type: 'modifier', enabled: !g.modifier });
+    if (setup) {
+      enabled = g.modifier;
+      wasEnabled = wasEnabled || enabled;
+      drawSetup();
+    } else {
+      persist();
+      refresh();
+    }
+    editor(setup);
+    return;
+  }
+  if (id === 'apply-edit') {
+    const setup = scene === 'preview',
+      g = setup ? draft : game,
+      x = editValue();
+    if (!g || !x) return;
+    if (!x.valid) {
+      toast('请输入非负整数');
+      return;
+    }
+    const result = order(g, { type: 'edit', resource: x.res, value: x.value });
+    if (result.ok) {
+      if (setup) changes[x.res] = x.value;
+      else {
+        persist();
+        refresh();
+      }
+      editPreview();
+    }
+    const p = $('edit-preview');
+    if (p)
+      p.textContent =
+        result.message + '　' + x.old + ' → ' + (result.ok ? x.value : x.old);
+    return;
+  }
+});
+document.addEventListener('change', (e) => {
+  const t = e.target as HTMLInputElement;
+  if (scene === 'preview' && t.id === 'adapt') {
+    adapted = t.value === 'true';
+    player = 0;
+    generate();
+  }
+  if (t.id === 'country') {
+    player = +t.value;
+    map.highlight(world.countries[player].capital);
+  }
+  if (t.id === 'win') mode = t.value as Options['victory'];
+  if (t.id === 'res' && $('val')) {
+    const g = scene === 'preview' ? draft : game;
+    if (g)
+      $<HTMLInputElement>('val').value = String(
+        g.nations[g.player][t.value as Resource],
+      );
+  }
+  editPreview();
+});
+document.addEventListener('input', (e) => {
+  const t = e.target as HTMLInputElement;
+  if (t.id === 'lookup') search(t.value);
+  if (['op', 'res', 'val'].includes(t.id)) editPreview();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !modal.open && back()) e.preventDefault();
+});
+window.addEventListener('atlas-back', (e) => {
+  if (back()) e.preventDefault();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && scene === 'game') persist();
+});
+home();

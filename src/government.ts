@@ -1,0 +1,402 @@
+// Orders from the eight government systems are previewed and committed through the rules API.
+import {
+  previewOrder,
+  provinceFood,
+  researchItems,
+  treatyNames,
+  tradeRoute,
+  type Game,
+  type Action,
+  type Pact,
+  type Building,
+  type Focus,
+  type Role,
+  type Resource,
+} from './rules.js';
+import { esc, opts } from './ui-parts.js';
+export type GovernmentSection =
+  | '治理'
+  | '工程'
+  | '赈济'
+  | '条约'
+  | '贸易'
+  | '军团'
+  | '科技'
+  | '人才';
+type Pair = readonly [string | number, string];
+const select = (
+  label: string,
+  key: string,
+  list: Pair[],
+  val?: string | number,
+) => `<label>${label}<select name="${key}">${opts(list, val)}</select></label>`;
+const number = (
+  label: string,
+  key: string,
+  val: number,
+  min: number,
+  max?: number,
+) =>
+  `<label>${label}<input type="number" step="1" name="${key}" value="${val}" min="${min}" ${max === undefined ? '' : 'max="' + max + '"'}></label>`;
+const form = (heading: string, body: string, id: string, submit = '确认下令') =>
+  `<form data-form="${id}" class="card"><h3>${heading}</h3>${body}<p class="previewline" aria-live="polite"></p><button type="submit" class="primary">${submit}</button></form>`;
+const levels: Pair[] = [
+  [0, '0 级'],
+  [1, '1 级'],
+  [2, '2 级'],
+  [3, '3 级'],
+];
+const construction: Record<Building, string> = {
+  warehouse: '粮仓',
+  school: '学校',
+  market: '市场',
+  levee: '堤防',
+};
+const focuses: Record<Focus, string> = {
+    civil: '民政',
+    science: '学术',
+    military: '军务',
+  },
+  roles: Record<Role, string> = {
+    idle: '待任',
+    governor: '地方官',
+    scholar: '学者',
+    general: '将领',
+  };
+export function renderGovernment(
+  host: HTMLElement,
+  g: Game,
+  section: GovernmentSection,
+  selected: number,
+  run: (a: Action) => void,
+  locate: (id: number) => void,
+) {
+  const n = g.nations[g.player],
+    regions = g.world.regions,
+    countries = g.world.countries,
+    own = regions.filter((r) => r.owner === g.player),
+    mine = own.map((r) => [r.id, r.name] as Pair),
+    all = regions.map(
+      (r) => [r.id, countries[r.owner].name + ' · ' + r.name] as Pair,
+    ),
+    foreign = countries
+      .filter((c) => c.id !== g.player && regions.some((r) => r.owner === c.id))
+      .map((c) => [c.id, c.name] as Pair);
+  const local = own.some((r) => r.id === selected) ? selected : own[0]?.id;
+  const partner =
+    selected >= 0 && regions[selected].owner !== g.player
+      ? regions[selected].owner
+      : foreign[0]?.[0];
+  const armyList = n.armies.map(
+    (a) =>
+      [
+        a.id,
+        '第 ' +
+          (a.id + 1) +
+          ' 军 · ' +
+          a.troops +
+          ' 人 · ' +
+          regions[a.region].name,
+      ] as Pair,
+  );
+  const part = (f: string) => {
+    if (f === 'selected') return own.filter((r) => r.id === selected);
+    if (f === 'food')
+      return own.filter((r) => provinceFood(g, r.id).balance < 0);
+    if (f === 'disaster') return own.filter((r) => g.provinces[r.id].disaster);
+    if (f.startsWith('area-'))
+      return own.filter((r) => r.macro === +f.slice(5));
+    return own;
+  };
+  const filter: Pair[] = [
+    ['all', '全国各区'],
+    ['selected', '地图选中区'],
+    ['disaster', '全部受灾省'],
+    ['food', '全部缺粮省'],
+    ...[...new Set(own.map((r) => r.macro))].map(
+      (i) => ['area-' + i, '第 ' + (i + 1) + ' 大区'] as Pair,
+    ),
+  ];
+  let html = '';
+  if (section === '治理') {
+    html += form(
+      '全国税率',
+      select('税级', 'tax', levels, n.tax),
+      'tax',
+      '调整税率',
+    );
+    html += form(
+      '季度预算',
+      '<div class="grid">' +
+        select('军政', 'army', levels, n.budgets.army) +
+        select('教育', 'education', levels, n.budgets.education) +
+        select('水利', 'water', levels, n.budgets.water) +
+        '</div>',
+      'budget',
+      '调整预算',
+    );
+    html += form(
+      '地区税率',
+      select('治理范围', 'filter', filter) +
+        select('税级', 'tax', [[-1, '沿用全国'], ...levels], -1),
+      'policy',
+      '批量调整',
+    );
+  }
+  if (section === '工程')
+    html = form(
+      '地方营建',
+      select('省区', 'region', mine, local) +
+        select('设施', 'building', Object.entries(construction)),
+      'build',
+      '兴建',
+    );
+  if (section === '赈济')
+    html = form(
+      '调粮赈济',
+      select(
+        '受援省份',
+        'filter',
+        filter,
+        local === selected ? 'selected' : 'food',
+      ),
+      'relief',
+      '开仓赈济',
+    );
+  if (section === '条约') {
+    html = form(
+      '外交提案',
+      select('对方国家', 'partner', foreign, partner) +
+        select('提案', 'kind', Object.entries(treatyNames), 'trade'),
+      'treaty',
+      '派遣使节',
+    );
+    html +=
+      '<h3>生效中的条约</h3>' +
+      g.treaties
+        .filter((t) => t.a === g.player || t.b === g.player)
+        .map(
+          (t) =>
+            `<div class="reportline">${esc(countries[t.a === g.player ? t.b : t.a].name)}　${esc(treatyNames[t.kind])}　余 ${t.remaining} 季</div>`,
+        )
+        .join('');
+  }
+  if (section === '贸易') {
+    html = form(
+      '订立贸易协议',
+      select('贸易伙伴', 'partner', foreign, partner) +
+        '<div class="grid">' +
+        select('方向', 'side', [
+          ['buy', '向对方购买'],
+          ['sell', '向对方出售'],
+        ]) +
+        select('货物', 'resource', [
+          ['grain', '粮食'],
+          ['goods', '物资'],
+        ]) +
+        number('每季数量', 'amount', 10, 1) +
+        number('持续季度', 'seasons', 4, 1, 12) +
+        '</div>' +
+        select('商路', 'via', [[-1, '自动选路'], ...all], -1),
+      'trade',
+      '签订协议',
+    );
+    html +=
+      '<h3>正在执行</h3>' +
+      g.trades
+        .filter((t) => t.buyer === g.player || t.seller === g.player)
+        .map(
+          (t) =>
+            `<div class="card"><p>${esc(countries[t.seller].name)} → ${esc(countries[t.buyer].name)}　${t.resource === 'grain' ? '粮食' : '物资'} ${t.amount}　余 ${t.remaining} 季</p><small>${t.blocked === null ? '线路畅通' : '线路中断'}</small>${t.blocked !== null && regions[t.blocked] ? ` <button type="button" data-target="${t.blocked}">定位断点 · ${esc(regions[t.blocked].name)}</button>` : ''}</div>`,
+        )
+        .join('');
+  }
+  if (section === '军团') {
+    html = n.armies
+      .map(
+        (a) =>
+          `<div class="card"><h3>第 ${a.id + 1} 军　${a.troops} 人</h3><p>${esc(regions[a.region].name)} · ${a.target !== null ? '行往 ' + esc(regions[a.target].name) : a.defending ? '驻防中' : '待命'}</p></div>`,
+      )
+      .join('');
+    html += form(
+      '征募新军',
+      select('征募省区', 'region', mine, local) +
+        number('人数', 'amount', 50, 1),
+      'recruit',
+      '征募',
+    );
+    if (armyList.length)
+      html += form(
+        '军团命令',
+        select('军团', 'army', armyList) +
+          select('命令', 'mission', [
+            ['move', '跨季行军'],
+            ['defend', '就地防守'],
+          ]) +
+          select('目的地', 'target', all, selected < 0 ? undefined : selected),
+        'army',
+        '签发军令',
+      );
+  }
+  if (section === '科技') {
+    const lines = ['农政', '水利', '军务', '商贸'];
+    html += researchItems
+      .map(
+        (items, i) =>
+          `<div class="card"><h3>${lines[i]}　${n.tech[i]} / 6</h3><p>${items.map((v, j) => (j < n.tech[i] ? '✓ ' + v : v)).join(' · ')}</p>${n.studying === i ? '<small>正在研究</small>' : ''}</div>`,
+      )
+      .join('');
+    html += form(
+      '选定研究方向',
+      select(
+        '方向',
+        'line',
+        lines.map((s, i) => [
+          i,
+          s + ' · ' + (researchItems[i][n.tech[i]] ?? '已完成'),
+        ]),
+      ),
+      'research',
+      '启动研究',
+    );
+  }
+  if (section === '人才') {
+    html = form(
+      '开设学舍',
+      select('培养方向', 'focus', Object.entries(focuses)) +
+        (n.schooling
+          ? '<p>在学 · ' +
+            focuses[n.schooling.focus] +
+            '　进度 ' +
+            n.schooling.progress +
+            '</p>'
+          : ''),
+      'train',
+      '开始培养',
+    );
+    html += n.talents
+      .map(
+        (t) =>
+          `<div class="reportline"><b>${esc(t.name)}</b>　${focuses[t.focus]} · 才能 ${t.skill} · ${roles[t.role]}${t.role === 'governor' ? ' · ' + esc(regions[t.target]?.name) : t.role === 'general' ? ' · 第 ' + (t.target + 1) + ' 军' : ''}</div>`,
+      )
+      .join('');
+    if (n.talents.length)
+      html += form(
+        '签发任命',
+        select(
+          '人才',
+          'talent',
+          n.talents.map((t) => [t.id, t.name + ' · ' + roles[t.role]]),
+        ) +
+          select('职务', 'role', Object.entries(roles), 'governor') +
+          select('地方官辖区', 'province', mine, local) +
+          select('将领所领军团', 'army', armyList),
+        'appoint',
+        '任命',
+      );
+  }
+  host.innerHTML = html;
+  function command(f: HTMLFormElement): Action | undefined {
+    const data = new FormData(f),
+      s = (k: string) => String(data.get(k)),
+      num = (k: string) => Number(s(k)),
+      ids = () => part(s('filter')).map((r) => r.id);
+    switch (f.dataset.form) {
+      case 'tax':
+        return { type: 'tax', value: num('tax') };
+      case 'budget':
+        return {
+          type: 'budget',
+          army: num('army'),
+          education: num('education'),
+          water: num('water'),
+        };
+      case 'policy':
+        return { type: 'policy', tax: num('tax'), regions: ids() };
+      case 'build':
+        return {
+          type: 'build',
+          region: num('region'),
+          building: s('building') as Building,
+        };
+      case 'relief':
+        return { type: 'relief', regions: ids() };
+      case 'treaty':
+        return {
+          type: 'treaty',
+          kind: s('kind') as Pact,
+          partner: num('partner'),
+        };
+      case 'trade':
+        return {
+          type: 'trade',
+          partner: num('partner'),
+          buy: s('side') === 'buy',
+          amount: num('amount'),
+          resource: s('resource') as Extract<Resource, 'grain' | 'goods'>,
+          via: num('via') < 0 ? [] : [num('via')],
+          seasons: num('seasons'),
+        };
+      case 'recruit':
+        return {
+          type: 'recruit',
+          region: num('region'),
+          amount: num('amount'),
+        };
+      case 'army':
+        return s('mission') === 'move'
+          ? { type: 'move', army: num('army'), target: num('target') }
+          : { type: 'defend', army: num('army') };
+      case 'research':
+        return { type: 'research', line: num('line') };
+      case 'train':
+        return { type: 'train', focus: s('focus') as Focus };
+      case 'appoint':
+        return {
+          type: 'appoint',
+          talent: num('talent'),
+          role: s('role') as Role,
+          target:
+            s('role') === 'governor'
+              ? num('province')
+              : s('role') === 'general'
+                ? num('army')
+                : -1,
+        };
+    }
+  }
+  function preview(f: HTMLFormElement) {
+    const a = command(f);
+    if (!a) return;
+    const p = previewOrder(g, a);
+    const detail = f.querySelector<HTMLElement>('.previewline')!;
+    let detailText = p.message;
+    if (a.type === 'relief' || a.type === 'policy')
+      detailText = '覆盖 ' + a.regions.length + ' 区。' + detailText;
+    if (a.type === 'trade') {
+      const path = tradeRoute(
+        g,
+        a.buy ? g.player : a.partner,
+        a.buy ? a.partner : g.player,
+        a.via,
+      );
+      detailText += path.length
+        ? '　' + path.map((i) => regions[i].name).join(' → ')
+        : '　暂无连通线路。';
+    }
+    detail.textContent = detailText;
+    f.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled = !p.ok;
+  }
+  for (const f of host.querySelectorAll<HTMLFormElement>('form')) {
+    preview(f);
+    f.addEventListener('input', () => preview(f));
+    f.addEventListener('change', () => preview(f));
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const a = command(f);
+      if (a) run(a);
+    });
+  }
+  for (const b of host.querySelectorAll<HTMLButtonElement>('[data-target]'))
+    b.onclick = () => locate(Number(b.dataset.target));
+}

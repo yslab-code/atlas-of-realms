@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.gradle/
+.kotlin/
+build/
+local.properties
+*.jks
+*.keystore
+*.p12
+.env
+*.apk
+*.aab
+captures/
+test-results/
