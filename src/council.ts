@@ -94,6 +94,20 @@ function audience(g:Game):Decision|null{
   return card('shortage-'+year,'急奏 · '+hungry.name+'粮价骤起','当地存粮即将告罄，商人和官仓分别呈上补给方案。',
    choice('grain','从国仓赈给','拨国粮30至当地，民心+6。',{grain:30},()=>{g.provinces[hungry.id].food+=30;morale(g.provinces[hungry.id],6);}),
    choice('reserve','平粜限价保军','拨20金补贴市价、省粮+14，民心−2。',{gold:20},()=>{g.provinces[hungry.id].food+=14;morale(g.provinces[hungry.id],-2);}));
+ const lost=g.lostProvince;
+ if(lost&&g.turn-lost.turn<=2&&g.world.regions[lost.region]?.owner!==g.player&&ready('loss',6)){
+  const lostR=g.world.regions[lost.region],foeName=g.world.countries[lost.enemy]?.name??'敌军';
+  const nearOwn=own.find(r=>lostR.neighbors.includes(r.id))??own[0];
+  if(nearOwn)return card('loss-'+year,'失地 · '+lostR.name+'陷落急报',foeName+'攻占'+lostR.name+'，边郡震动。朝中献出反击与固守两策。',
+   choice('counter','重赏募兵反击','耗40金25物资，于'+nearOwn.name+'整编45人备战，民心+4。',{gold:40,goods:25},()=>{
+    const p=g.provinces[nearOwn.id];morale(p,4);
+    const a=n.armies.find(x=>x.region===nearOwn.id&&x.target===null);
+    if(a)a.troops+=45;else n.armies.push({id:n.nextArmy++,region:nearOwn.id,troops:45,target:null,defending:true});
+   }),
+   choice('hold','筑关固守内线','耗40物资于'+nearOwn.name+'筑1级关城、本季免税安民（民心+6）。',{goods:40},()=>{
+    const p=g.provinces[nearOwn.id];p.buildings.fort=Math.min(3,(p.buildings.fort??0)+1);p.tax=0;morale(p,6);
+   }));
+ }
  const floodWarn=g.forecast.find(f=>f.kind==='洪水'&&g.world.regions[f.region].owner===g.player);
  if(floodWarn&&ready('flood',6)){
   const r=g.world.regions[floodWarn.region],p=g.provinces[r.id];

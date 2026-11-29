@@ -10,7 +10,7 @@ on:
         description: 'Publish the tested main commit under this version tag'
         required: true
         type: string
-        default: 'v4.0.0'
+        default: 'v4.0.1'
 permissions:
   contents: read
 jobs:
@@ -95,13 +95,13 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
-      - name: Fetch the published v3.0.0 upgrade baseline
+      - name: Fetch the published v4.0.0 upgrade baseline
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$VERSION_TAG" = "v$(node -p "require('./package.json').version")"
-          gh release download v3.0.0 --pattern atlas-of-realms.apk --output "$RUNNER_TEMP/upgrade-base.apk"
-          echo "f34c0251c2410b230d81937ccc8386c5c3facc10d3b9e0cd081fd94d678aee23  $RUNNER_TEMP/upgrade-base.apk" | sha256sum -c
+          gh release download v4.0.0 --pattern atlas-of-realms.apk --output "$RUNNER_TEMP/upgrade-base.apk"
+          echo "53eaec478b8a5675801a9f9e391c25d79519eb93f2ef6cc355bda3c66de8d12b  $RUNNER_TEMP/upgrade-base.apk" | sha256sum -c
       - name: Sign the new APK with the release identity
         env:
           KEY_DATA: ${{ secrets.ATLAS_KEYSTORE_BASE64 }}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateWorld } from '../dist/world.js';
-import { budgetCost, createGame, endTurn, fiscalOutlook, isGame, objectives, order, previewOrder } from '../dist/rules.js';
+import { budgetCost, createGame, endTurn, fiscalOutlook, isGame, objectives, order, previewOrder, recoverLegacyState } from '../dist/rules.js';
 import { activeStoryLandmarks, storyDecision } from '../dist/stories.js';
 
 const snap = g => JSON.parse(JSON.stringify(g));
@@ -42,7 +42,7 @@ test('v3.1: 200 季国力评比模式失国立即判负，旧零领土存档推�
   for (const r of legacyZero.world.regions) r.owner = 1;
   legacyZero.victory = '';
   assert.ok(isGame(legacyZero));
-  endTurn(legacyZero);
+  recoverLegacyState(legacyZero);
   assert.match(legacyZero.victory, /失国/);
 });
 
@@ -73,10 +73,10 @@ test('v3.1: 过境军团在宣战、解约、到期及旧滞留存档下按合�
   const g = createGame(w, { player: 0, victory: 'sandbox', disaster: 0 });
   const n1Region = w.regions.find(r => r.owner === 1);
   const n0Adj = w.regions.find(r => r.owner === 0 && n1Region.neighbors.includes(r.id)) ?? w.regions.find(r => r.owner === 0);
-  // Case A: stranded in legacy save -> recovers on endTurn
+  // Case A: stranded in legacy save -> recovers immediately on load/recoverLegacyState
   const stranded = snap(g);
   stranded.nations[0].armies[0].region = n1Region.id;
-  endTurn(stranded);
+  recoverLegacyState(stranded);
   assert.equal(w.regions[stranded.nations[0].armies[0].region].owner, 0);
 
   // Case B: passage treaty expires or declared war -> withdraws back to own territory

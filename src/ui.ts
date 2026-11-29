@@ -10,6 +10,7 @@ import {
   atWar,
   hasPact,
   order,
+  recoverLegacyState,
   seasonName,
   type Action,
   type Game,
@@ -318,6 +319,7 @@ function begin() {
   persist();
 }
 function adopt(g: Game) {
+  recoverLegacyState(g);
   game = g;
   targetingArmyId = null;
   transferPreset = {};
@@ -400,8 +402,12 @@ function renderDock() {
   const fieldNotes=[...forces, ...(food.garrison?['驻军辎重占每季口粮 '+food.garrison]:[]), ...(food.balance<0?['预计缺粮 '+Math.ceil(-food.balance)]:[]),
     ...(activeStoryLandmarks(g).includes(r.id)?['本章任务地标']:[])];
   const ownArmies=r.owner===g.player?g.nations[g.player].armies.filter(a=>a.region===r.id&&a.troops>0):[];
+  const reliefPreview = r.owner === g.player ? previewOrder(g, { type: 'relief', regions: [selected] }) : null;
+  const recruitPreview = r.owner === g.player ? previewOrder(g, { type: 'recruit', region: selected, amount: 40 }) : null;
+  const quickBtn = (label: string, id: string, check: { ok: boolean; message: string } | null) =>
+    `<button type="button" data-do="${id}" data-testid="${id}"${check && !check.ok ? ' disabled' : ''}${check ? ` title="${esc(check.message)}"` : ''}>${esc(label)}</button>`;
   const quickControls = r.owner === g.player
-    ? `<div class="actions quick-actions">${button('赈济本区(30粮)', 'quick-relief')}${button('募兵 40', 'quick-recruit')}${button('调粮至此', 'quick-transfer-to')}${button('从本区调出', 'quick-transfer-from')}${button('营建本区', 'go-local')}${ownArmies.map((a) => button('第' + (a.id + 1) + '军选点行军', 'target-army-' + a.id) + (a.target !== null ? button('驻防', 'defend-army-' + a.id) : '')).join('')}</div>`
+    ? `<div class="actions quick-actions">${quickBtn('赈济本区(30粮)', 'quick-relief', reliefPreview)}${quickBtn('募兵 40', 'quick-recruit', recruitPreview)}${button('调粮至此', 'quick-transfer-to')}${button('从本区调出', 'quick-transfer-from')}${button('营建本区', 'go-local')}${ownArmies.map((a) => button('第' + (a.id + 1) + '军选点行军', 'target-army-' + a.id) + (a.target !== null ? button('驻防', 'defend-army-' + a.id) : '')).join('')}</div>`
     : button('与该国交涉', 'go-diplomacy');
   dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax+' 级 · '+(p.tax>=0?'省级特例':g.nations[r.owner].areaTaxes?.[r.macro]!==undefined?'大区方针':'全国方针'))}</div>${fieldNotes.length?'<div class="field-notes">'+fieldNotes.join('<br>')+'</div>':''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}　关城 ${p.buildings.fort??0}　驿站 ${p.buildings.post??0}</p>${access.blocks
     .filter((id) => id !== selected)

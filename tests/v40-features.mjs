@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateWorld } from '../dist/world.js';
-import { createGame, endTurn, fiscalOutlook, isGame, order, personality, previewOrder, tradeUnitPrice } from '../dist/rules.js';
+import { atWar, createGame, endTurn, fiscalOutlook, isGame, order, personality, previewOrder, tradeUnitPrice } from '../dist/rules.js';
 import { storyDecision } from '../dist/stories.js';
+import { planFront } from '../dist/strategy.js';
 
 const snap = g => JSON.parse(JSON.stringify(g));
 const issue = (g, a, actor = g.player) => {
@@ -121,4 +122,81 @@ test('v4.0: 自由局动态朝议按局势触发且两项选择均可落地推�
   }
   assert.ok(seen.size >= 3, '应触发多种不同情境朝议，实际: ' + [...seen].join(','));
   assert.ok(isGame(g));
+});
+
+test('v4.0.1: 鼎足敌方名将挂前线军团、被围 AI 照常内政、盟军主动协防', () => {
+  const dz = createGame(generateWorld({ scenario: 'sanguo', seed: 250 }), { player: 0, story: 'dingzu', disaster: 0 });
+  const dengAi = dz.nations[1].talents.find(t => t.name === '邓艾');
+  const luKang = dz.nations[2].talents.find(t => t.name === '陆抗');
+  assert.equal(dz.world.regions[dz.nations[1].armies[dengAi.target].region].name, '陈仓');
+  assert.equal(dz.world.regions[dz.nations[2].armies[luKang.target].region].name, '武昌');
+
+  // Surrounded AI (at war with all neighbors) still researches and builds
+  const w = generateWorld({ size: 24, nations: 3, seed: 51 });
+  const sg = createGame(w, { player: 0, victory: 'score', disaster: 0 });
+  sg.wars = [{ a: 1, b: 0, since: 1 }, { a: 1, b: 2, since: 1 }];
+  sg.nations[1].studying = null;
+  sg.nations[1].research = 0;
+  for (let t = 0; t < 8; t++) endTurn(sg);
+  assert.ok(sg.nations[1].research > 0 || sg.nations[1].tech.some(x => x > 0), '四面受敌 AI 不应跳过内政科研');
+
+  // Allied defense: nation 2 (allied with 0) steps in against nation 1 (at war with 0)
+  const ag = createGame(generateWorld({ size: 24, nations: 3, seed: 11 }), { player: 0, victory: 'sandbox', disaster: 0 });
+  ag.turn = 6;
+  ag.wars = [{ a: 0, b: 1, since: 1 }];
+  ag.treaties = [{ a: 0, b: 2, kind: 'alliance', remaining: 20 }];
+  ag.nations[2].grain = 300;
+  ag.nations[2].armies[0].troops = 180;
+  const n2AdjTo1 = ag.world.regions.find(r => r.owner === 2 && r.neighbors.some(v => ag.world.regions[v].owner === 1));
+  if (n2AdjTo1) {
+    ag.nations[2].armies[0].region = n2AdjTo1.id;
+    for (let t = 0; t < 6 && !atWar(ag, 2, 1); t++) { ag.turn++; planFront(ag, 2); }
+    assert.ok(atWar(ag, 2, 1), '盟友粮足时应主动协防共同敌国');
+  }
+});
+
+test('v4.0.1: 缺粮、失关、盟约同一场危机下两条路线均可走通并产生不同局势', () => {
+  const base = createGame(generateWorld({ size: 80, nations: 5, seed: 88 }), { player: 0, victory: 'score', disaster: 0 });
+  base.turn = 6;
+  const cap = base.world.countries[0].capital;
+  const foreignAdj = base.world.regions.find(r => r.owner !== 0 && r.neighbors.some(v => base.world.regions[v].owner === 0));
+  const ownAdj = base.world.regions[foreignAdj.neighbors.find(v => base.world.regions[v].owner === 0)];
+
+  // 1. 缺粮危机双路线
+  const gShort = snap(base);
+  gShort.provinces[cap].food = 2;
+  gShort.nations[0].shortage = 1;
+  const dShort = storyDecision(gShort);
+  assert.ok(dShort && dShort.id.startsWith('shortage-'));
+  const sA = snap(gShort), sB = snap(gShort);
+  issue(sA, { type: 'storyChoice', event: dShort.id, choice: 'grain' });
+  issue(sB, { type: 'storyChoice', event: dShort.id, choice: 'reserve' });
+  assert.ok(sA.provinces[cap].food > sB.provinces[cap].food && sA.nations[0].grain < sB.nations[0].grain);
+  endTurn(sA); endTurn(sB);
+
+  // 2. 失关危机双路线
+  const gLoss = snap(base);
+  gLoss.lostProvince = { region: foreignAdj.id, turn: gLoss.turn, enemy: foreignAdj.owner };
+  const dLoss = storyDecision(gLoss);
+  assert.ok(dLoss && dLoss.id.startsWith('loss-'));
+  const lA = snap(gLoss), lB = snap(gLoss);
+  issue(lA, { type: 'storyChoice', event: dLoss.id, choice: 'counter' });
+  issue(lB, { type: 'storyChoice', event: dLoss.id, choice: 'hold' });
+  const troopsA = lA.nations[0].armies.reduce((s, a) => s + a.troops, 0);
+  const troopsB = lB.nations[0].armies.reduce((s, a) => s + a.troops, 0);
+  assert.ok(troopsA > troopsB);
+  assert.ok((lB.provinces[ownAdj.id].buildings.fort ?? 0) > (lA.provinces[ownAdj.id].buildings.fort ?? 0) || Object.values(lB.provinces).some((p, i) => (p.buildings.fort ?? 0) > (lA.provinces[i].buildings.fort ?? 0)));
+  endTurn(lA); endTurn(lB);
+
+  // 3. 盟约危机双路线
+  const gAlly = snap(base);
+  gAlly.treaties = [{ a: 0, b: 1, kind: 'alliance', remaining: 12 }];
+  const dAlly = storyDecision(gAlly);
+  assert.ok(dAlly && dAlly.id.startsWith('alliance-'));
+  const aA = snap(gAlly), aB = snap(gAlly);
+  issue(aA, { type: 'storyChoice', event: dAlly.id, choice: 'aid' });
+  issue(aB, { type: 'storyChoice', event: dAlly.id, choice: 'pact' });
+  assert.ok(aA.nations[0].relations[1] > aB.nations[0].relations[1]);
+  assert.ok(aB.nations[0].gold > aA.nations[0].gold);
+  endTurn(aA); endTurn(aB);
 });

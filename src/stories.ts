@@ -136,6 +136,8 @@ export function makeStory(g:Game,id:StoryId,adapted:boolean):Story{
   g.nations[0].armies.push({id:g.nations[0].nextArmy++,region:capital,troops:65,target:null,defending:true});
   g.nations[2].armies.push({id:g.nations[2].nextArmy++,region:named('武昌')!,troops:58,target:null,defending:true});
   const weiFront=named('陈仓')!;g.nations[1].armies.push({id:g.nations[1].nextArmy++,region:weiFront,troops:82,target:null,defending:true});
+  const dengAi=g.nations[1].talents.find(t=>t.name==='邓艾');if(dengAi)dengAi.target=1;
+  const luKang=g.nations[2].talents.find(t=>t.name==='陆抗');if(luKang)luKang.target=1;
  }
  if(id==='dingzu'){const p=g.provinces[marks[1]];p.food=12;p.extraRations=18;g.nations[g.player].armies[0].region=marks[1];}
  if(id==='changping'){

@@ -32,6 +32,7 @@ export interface Game {
   modifier:boolean;modified:boolean;story:Story|null;disasterRate:number;forecast:{region:number;kind:'洪水'|'旱灾'|'风暴';upstream?:number}[];
   offers:{id:number;from:number;expires:number;label:string;action:Extract<Action,{type:'treaty'|'trade'}>}[];
   councilHistory?:Record<string,number>;
+  lostProvince?:{region:number;turn:number;enemy:number};
 }
 export interface Options {player:number;story?:StoryId;adapted?:boolean;victory?:Victory;disaster?:number}
 export interface Result {ok:boolean;message:string}
@@ -113,6 +114,7 @@ export function isGame(x:unknown):x is Game {
    || ![c.volume,c.tradeTurn,c.tradeStreak,c.supplied,c.chapterStart].every(v=>Number.isSafeInteger(v)&&v>=0)))return false;
  if(!g.forecast.every(f=>f&&int(f.region,0,g.provinces.length-1)&&(f.upstream===undefined||int(f.upstream,0,g.provinces.length-1))))return false;
  if(g.councilHistory!==undefined&&(g.councilHistory===null||typeof g.councilHistory!=='object'||Array.isArray(g.councilHistory)||!Object.values(g.councilHistory).every(v=>int(v,0,Number.MAX_SAFE_INTEGER))))return false;
+ if(g.lostProvince!==undefined&&(!g.lostProvince||!int(g.lostProvince.region,0,g.provinces.length-1)||!int(g.lostProvince.turn,1,Number.MAX_SAFE_INTEGER)||!int(g.lostProvince.enemy,0,g.nations.length-1)))return false;
  return g.nations.every(n=>n&&(n.reputation===undefined||int(n.reputation,0,100))&&resources.every(r=>Number.isFinite(n[r]))&&Array.isArray(n.armies)&&Array.isArray(n.tech)&&Array.isArray(n.talents)&&Array.isArray(n.relations)&&!!n.budgets
  &&(n.giftCooldowns===undefined||(n.giftCooldowns!==null&&typeof n.giftCooldowns==='object'&&!Array.isArray(n.giftCooldowns)&&Object.entries(n.giftCooldowns).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,Number.MAX_SAFE_INTEGER))))
  &&(n.areaTaxes===undefined||n.areaTaxes!==null&&typeof n.areaTaxes==='object'&&!Array.isArray(n.areaTaxes)&&Object.entries(n.areaTaxes).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,3))))
@@ -431,9 +433,8 @@ function ai(g:Game,id:number,land:number[]){
  const floodWarn=g.forecast.find(f=>f.kind==='洪水'&&f.upstream!==undefined&&g.world.regions[f.region].owner===id&&!g.provinces[f.region].buildings.levee);
  if(floodWarn&&n.tech[1]>=2&&issue({type:'build',region:floodWarn.region,building:'levee'}))return;
  const partners=[...new Set(land.flatMap(v=>g.world.regions[v].neighbors.map(u=>g.world.regions[u].owner)))].filter(x=>x!==id&&!atWar(g,id,x));
- if(!partners.length)return;
- const partner=partners[(g.turn+id)%partners.length];
- if(n.shortage||n.grain<45){
+ const partner=partners.length?partners[(g.turn+id)%partners.length]:-1;
+ if(partner>=0&&(n.shortage||n.grain<45)){
   let sent=false;
   if(!hasPact(g,id,partner,['trade','alliance']))sent=issue({type:'treaty',partner,kind:'trade'});
   else if(!g.trades.some(t=>t.buyer===id&&t.resource==='grain'))sent=issue({type:'trade',partner,resource:'grain',buy:true,amount:10,seasons:3});
@@ -454,7 +455,7 @@ function ai(g:Game,id:number,land:number[]){
    issue({type:'train',focus:want});
   }else appointIdleTalent(g,id,land);
  }
- else if(choice===4){
+ else if(choice===4&&partner>=0){
   const partnerPact=hasPact(g,id,partner,['trade','alliance']);
   if(partnerPact&&n.relations[partner]>=64&&!hasPact(g,id,partner,['alliance']))issue({type:'treaty',partner,kind:'alliance'});
   else if(!partnerPact&&n.relations[partner]>=40&&!g.treaties.some(t=>t.kind==='trade'&&(t.a===id||t.b===id)))issue({type:'treaty',partner,kind:'trade'});
@@ -468,7 +469,7 @@ function ai(g:Game,id:number,land:number[]){
   const buildPlan=aiChooseBuilding(g,id,land);
   if(buildPlan)issue({type:'build',region:buildPlan.region,building:buildPlan.building});
  }
- else if(choice===7){
+ else if(choice===7||choice===4){
   const want=desiredArmySize(g,id);
   const current=n.armies.reduce((sum,a)=>sum+a.troops,0);
   const maxArmies=Math.min(6,Math.max(2,Math.ceil(land.length/7)));
@@ -477,6 +478,10 @@ function ai(g:Game,id:number,land:number[]){
    const room=Math.min(60,want-current,Math.max(0,g.provinces[dest].population-240));
    if(room>=15)issue({type:'recruit',region:dest,amount:room});
   }
+ }
+ if(choice!==5&&n.goods>Math.max(200,land.length*16)&&n.gold>=Math.max(80,budgetCost(g,id)*3)){
+  const extraBuild=aiChooseBuilding(g,id,land);
+  if(extraBuild)issue({type:'build',region:extraBuild.region,building:extraBuild.building});
  }
 }
 function refreshTradeRoute(g:Game,t:Trade){
@@ -608,6 +613,7 @@ function armies(g:Game,id:number){
   defense.goods=Math.max(0,defense.goods-Math.min(defense.goods,Math.ceil(guards/25)));
   if(won){
    a.region=next;r.owner=id;g.provinces[next].tax=-1;
+   if(prev===g.player)g.lostProvince={region:next,turn:g.turn,enemy:id};
    const retreat=r.neighbors.find(v=>g.world.regions[v].owner===prev&&openEdge(g,next,v))??r.neighbors.find(v=>g.world.regions[v].owner===prev);
    for(const b of guard){b.troops=retreat===undefined?0:Math.floor(b.troops*(1-.44*guardLoss));if(retreat!==undefined)b.region=retreat;b.target=null;b.defending=true;}
    for(const t of defense.talents)if(t.role==='governor'&&t.target===next){t.role='idle';t.target=-1;}
@@ -720,6 +726,8 @@ function economy(g:Game,id:number,ids:number[]){
   if(army.troops>0&&(activeWar||army.target!==null)){
    const gear=Math.max(1,Math.floor(army.troops/60));
    n.goods-=Math.min(n.goods,gear);
+  }else if(army.troops>=100){
+   n.goods-=Math.min(n.goods,Math.floor(army.troops/100));
   }
   const need=standingRation(army,n),stores=armyStores(g,id,army.region),paid=Math.min(need,stores.stock);
   stores.draw(paid);upkeep+=paid;if(stores.local)localSupply+=paid;
@@ -819,9 +827,12 @@ function evaluate(g:Game,alliedGrain:number){
   if(g.streak>=8){g.victory=g.mode==='unity'?'统一胜利':'商贸胜利';g.report.push(g.victory+'，可以继续经营。');}
  }
 }
-export function endTurn(g:Game){
- g.report=[];g.offers=g.offers.filter(o=>o.expires>=g.turn);evacuateStrandedArmies(g);
+export function recoverLegacyState(g:Game){
+ evacuateStrandedArmies(g);
  if(!g.story&&!g.victory&&seat(g,g.player)<0)retireState(g,g.player);
+}
+export function endTurn(g:Game){
+ g.report=[];g.offers=g.offers.filter(o=>o.expires>=g.turn);recoverLegacyState(g);
  let lands=groupLand(g);weather(g);
  for(let id=0;id<g.nations.length;id++)if(id!==g.player){planFront(g,id);ai(g,id,lands[id]);}
  let alliedGrain=0;

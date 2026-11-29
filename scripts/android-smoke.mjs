@@ -137,6 +137,13 @@ if (upgrade) {
   await tap(/^图例$/);
   await find(/舆图图例/);
   adb('shell','input','keyevent','4');
+  await tap(/^军务$/);
+  await tap(/地图选点行军/);
+  await find(/请点击地图省区/);
+  await tap(/取消选点/);
+  await tap(/^政务$/);
+  await tap(/^赈济$/);
+  await find(/省际调粮/);
   await tap(/^查找$/);
   await tap(/^港口$/);
   await find(/地名或国家名/);
