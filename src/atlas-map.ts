@@ -1,5 +1,6 @@
 // Canvas map projection, label placement, hit testing, and touch navigation.
 import { budgetCost, march, provinceFood, seat, type Game } from './rules.js';
+import { activeStoryLandmarks } from './stories.js';
 import { atlas } from './geography.js';
 import type { World, Region, Point } from './world.js';
 import { AtlasPrint, terrainWash } from './cartography.js';
@@ -130,6 +131,7 @@ export class AtlasMap {
   private domain = new Path2D();
   private sheet = document.createElement('canvas');
   private sheetWindow: {x:number;y:number;width:number;height:number;dpr:number;scale:number;mode:boolean} | null = null;
+  private zoomRedrawTimer = 0;
   private forces: {region:number;owner:number;troops:number}[] = [];
   private marches: {ids:number[];own:boolean}[] = [];
   private hungry: number[] = [];
@@ -388,16 +390,26 @@ export class AtlasMap {
   private drawPlate(c:CanvasRenderingContext2D, w:number,h:number,ox:number,oy:number,dpr:number){
     const left=-ox,top=-oy, margin=96;
     let v=this.sheetWindow;
-    if(!v || v.mode!==this.territory || v.dpr!==dpr || v.scale!==this.width ||
-       left<v.x || top<v.y || left+w>v.x+v.width || top+h>v.y+v.height){
+    const needRebuild=!v || v.mode!==this.territory || v.dpr!==dpr ||
+      left<v.x || top<v.y || left+w>v.x+v.width || top+h>v.y+v.height;
+    const scaleChanged=!!v && v.scale!==this.width;
+    if(needRebuild){
+      clearTimeout(this.zoomRedrawTimer);
       v={x:Math.floor(left)-margin,y:Math.floor(top)-margin,width:w+margin*2+2,height:h+margin*2+2,dpr,scale:this.width,mode:this.territory};
       this.sheetWindow=v;
       this.sheet.width=Math.ceil(v.width*dpr);this.sheet.height=Math.ceil(v.height*dpr);
       const plate=this.sheet.getContext('2d')!;
       plate.setTransform(dpr,0,0,dpr,-v.x*dpr,-v.y*dpr);
       this.inkPlate(plate,v.x,v.y,v.width,v.height);
+    }else if(scaleChanged&&v){
+      const ratio=this.width/v.scale;
+      c.drawImage(this.sheet,ox+v.x*ratio,oy+v.y*ratio,(this.sheet.width/dpr)*ratio,(this.sheet.height/dpr)*ratio);
+      clearTimeout(this.zoomRedrawTimer);
+      this.zoomRedrawTimer=window.setTimeout(()=>{this.sheetWindow=null;this.invalidate();},120);
+      return;
     }
-    c.drawImage(this.sheet,ox+v.x,oy+v.y,this.sheet.width/dpr,this.sheet.height/dpr);
+    const win=v!;
+    c.drawImage(this.sheet,ox+win.x,oy+win.y,this.sheet.width/dpr,this.sheet.height/dpr);
   }
   private inkPlate(c:CanvasRenderingContext2D,left:number,top:number,w:number,h:number){
     const world=this.w!;
@@ -611,7 +623,7 @@ export class AtlasMap {
           yy = y(r);
         if (xx < 0 || xx > w || yy < 0 || yy > h) continue;
         if (r.port) {
-          const capital=world.countries[r.owner]?.capital===r.id;
+          const capital=g?seat(g,r.owner)===r.id:world.countries[r.owner]?.capital===r.id;
           this.print.stamp(c,'海港',xx+(capital?11:0),yy+(capital?5:0),this.scale>3?29:21);
         }
         if (r.river && !world.rivers?.length) {
@@ -627,7 +639,7 @@ export class AtlasMap {
       }
     if(g){
       const visible=(xx:number,yy:number)=>xx>=-12&&xx<=w+12&&yy>=0&&yy<=h;
-      if(g.story&&!g.story.ended)for(const id of new Set(g.story.landmarks)){
+      if(g.story&&!g.story.ended)for(const id of new Set(activeStoryLandmarks(g))){
         const r=world.regions[id];if(!r)continue;
         const xx=x(r)-9,yy=y(r)-8;if(!visible(xx,yy))continue;
         c.fillStyle='#f4d995';c.strokeStyle='#755a20';c.lineWidth=1.2;

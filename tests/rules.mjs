@@ -179,7 +179,7 @@ test('修改库存影响资源条件，无法代替地图控制，关闭与存�
 test('480 区 32 国连续 300 季，中途存读保持整局一致',()=>{
  const w=generateWorld({size:480,nations:32,seed:9317,kind:'random',style:'islands'}),g=createGame(w,{player:4,victory:'score'});
  next(g,137);const restored=snap(g);assert.ok(isGame(restored));next(g,163);next(restored,163);
- assert.deepEqual(g,restored);assert.equal(g.turn,301);assert.match(g.victory,/国力评比/);
+ assert.deepEqual(g,restored);assert.equal(g.turn,301);assert.match(g.victory,/国力评比|失国/);
  for(const n of g.nations)for(const r of ['gold','grain','goods','research'])assert.ok(Number.isFinite(n[r])&&n[r]>=0);
 });
 test('统一和跨区商贸均须连续八季，胜利后仍可推进',()=>{

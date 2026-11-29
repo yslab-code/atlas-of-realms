@@ -4,6 +4,7 @@ import {
   createGame,
   endTurn,
   objectives,
+  previewOrder,
   provinceFood,
   fiscalOutlook,
   atWar,
@@ -15,7 +16,7 @@ import {
   type Options,
   type Resource,
 } from './rules.js';
-import {storyDecision} from './stories.js';
+import {activeStoryLandmarks, storyDecision} from './stories.js';
 import { esc, button, opts, names, stat } from './ui-parts.js';
 import {talentDossier,bindAppointment} from './portraits.js';
 import { describeSupply } from './supply-view.js';
@@ -63,7 +64,9 @@ let scene: 'home' | 'preview' | 'game' = 'home',
   selected = -1,
   tab = '',
   savedTab: GovernmentSection = '治理',
-  terrain = false;
+  terrain = false,
+  targetingArmyId: number | null = null,
+  transferPreset: { from?: number; to?: number } = {};
 let lookupFilter='全部', lookupPage=0, lookupText='';
 const filters=['全部','缺粮','受灾','港口','前线'];
 let chosenStory: StoryId | undefined,
@@ -316,6 +319,8 @@ function begin() {
 }
 function adopt(g: Game) {
   game = g;
+  targetingArmyId = null;
+  transferPreset = {};
   lookupFilter='全部';lookupText='';lookupPage=0;
   scene = 'game';
   stage.className = '';
@@ -350,6 +355,19 @@ function pick(id: number) {
     return;
   }
   if (scene === 'game') {
+    if (targetingArmyId !== null && game) {
+      const armyId = targetingArmyId;
+      const moveAction: Action = { type: 'move', army: armyId, target: id };
+      const check = previewOrder(game, moveAction);
+      const targetName = game.world.regions[id].name;
+      const ownerName = game.world.countries[game.world.regions[id].owner].name;
+      dialog(
+        '确认行军目的地',
+        `<div class="card"><h3>第 ${armyId + 1} 军 → ${esc(targetName)}（${esc(ownerName)}）</h3><p class="previewline">${esc(check.message)}</p></div><div class="actions">${check.ok ? `<button type="button" class="primary" data-do="confirm-march" data-army="${armyId}" data-target="${id}">确认出征</button>` : ''}${button('重选目标', 'close-dialog')}${button('退出选点', 'cancel-targeting')}</div>`,
+        '军务',
+      );
+      return;
+    }
     selected = id;
     map.highlight(id);
     renderDock();
@@ -380,14 +398,18 @@ function renderDock() {
     return esc(g.world.countries[id].name)+' · '+a.troops+' 兵 · '+esc(destination);
   }));
   const fieldNotes=[...forces, ...(food.garrison?['驻军辎重占每季口粮 '+food.garrison]:[]), ...(food.balance<0?['预计缺粮 '+Math.ceil(-food.balance)]:[]),
-    ...(g.story&&!g.story.ended&&g.story.landmarks.includes(r.id)?['本章任务地标']:[])];
-  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax+' 级 · '+(p.tax>=0?'省级特例':g.nations[r.owner].areaTaxes?.[r.macro]!==undefined?'大区方针':'全国方针'))}</div>${fieldNotes.length?'<div class="field-notes">'+fieldNotes.join('<br>')+'</div>':''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}</p>${access.blocks
+    ...(activeStoryLandmarks(g).includes(r.id)?['本章任务地标']:[])];
+  const ownArmies=r.owner===g.player?g.nations[g.player].armies.filter(a=>a.region===r.id&&a.troops>0):[];
+  const quickControls = r.owner === g.player
+    ? `<div class="actions quick-actions">${button('赈济本区(30粮)', 'quick-relief')}${button('募兵 40', 'quick-recruit')}${button('调粮至此', 'quick-transfer-to')}${button('从本区调出', 'quick-transfer-from')}${button('营建本区', 'go-local')}${ownArmies.map((a) => button('第' + (a.id + 1) + '军选点行军', 'target-army-' + a.id) + (a.target !== null ? button('驻防', 'defend-army-' + a.id) : '')).join('')}</div>`
+    : button('与该国交涉', 'go-diplomacy');
+  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax+' 级 · '+(p.tax>=0?'省级特例':g.nations[r.owner].areaTaxes?.[r.macro]!==undefined?'大区方针':'全国方针'))}</div>${fieldNotes.length?'<div class="field-notes">'+fieldNotes.join('<br>')+'</div>':''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}　关城 ${p.buildings.fort??0}　驿站 ${p.buildings.post??0}</p>${access.blocks
     .filter((id) => id !== selected)
     .slice(0, 3)
     .map((id) => button('定位阻断 · ' + g.world.regions[id].name, 'loc-' + id))
     .join(
       '',
-    )}${r.owner === g.player ? button('治理本区', 'go-local') : button('与该国交涉', 'go-diplomacy')}</div>`;
+    )}${quickControls}</div>`;
 }
 function refresh() {
   if (!game) return;
@@ -400,8 +422,11 @@ function refresh() {
     const signed=(amount>=0?'+':'−')+Math.abs(amount);
     return '<small class="net" aria-label="每季预计净变动 '+signed+'" title="按当前政策、驻军与商约估算">'+signed+'/季</small>';
   };
+  const alerts = (storyDecision(g) ? 1 : 0) + g.offers.length;
+  const tabLabel = (t: string) => (t === '国报' && alerts > 0 ? '国报 · ' + alerts : t);
+  const banner = targetingArmyId !== null ? `<div class="target-banner"><span>正在为第 ${targetingArmyId + 1} 军选定行军目的地：请点击地图省区</span>${button('取消选点', 'cancel-targeting')}</div>` : '';
   hud.className = '';
-  hud.innerHTML = `<div class="top"><b>${esc(g.world.countries[g.player].name)}</b><span class="time">${esc(seasonName(g))}　·　${g.turn} 季</span><div class="stores">${(Object.keys(names) as Resource[]).map((k) => `<span><i>${names[k]}</i> ${esc(n[k])}${net(k)}</span>`).join('')}</div>${button('暂停', 'pause')}${button('下一季 ›', 'next-turn', 'next')}</div><nav class="tools" aria-label="国家事务">${['国报', '政务', '外交', '军务', '学府', '任务', '查找'].map((t) => button(t, 'tab-' + t, t === tab ? 'active' : '')).join('')}</nav><div class="mapbar">${button(terrain ? '地形图' : '势力图', 'layer')}${button('图例', 'legend')}${button('全图', 'fit')}${button('−', 'zoom-out')}${button('＋', 'zoom-in')}</div>`;
+  hud.innerHTML = `<div class="top"><b>${esc(g.world.countries[g.player].name)}</b><span class="time">${esc(seasonName(g))}　·　${g.turn} 季</span><div class="stores">${(Object.keys(names) as Resource[]).map((k) => `<span><i>${names[k]}</i> ${esc(n[k])}${net(k)}</span>`).join('')}</div>${button('暂停', 'pause')}${button('下一季 ›', 'next-turn', 'next')}</div><nav class="tools" aria-label="国家事务">${['国报', '政务', '外交', '军务', '学府', '任务', '查找'].map((t) => `<button type="button" data-do="tab-${t}" data-testid="tab-${t}" class="${t === tab ? 'active' : ''}">${esc(tabLabel(t))}</button>`).join('')}</nav>${banner}<div class="mapbar">${button(terrain ? '地形图' : '势力图', 'layer')}${button('图例', 'legend')}${button('全图', 'fit')}${button('−', 'zoom-out')}${button('＋', 'zoom-in')}</div>`;
   renderPanel();
   renderDock();
   map.setGame(g);
@@ -492,6 +517,13 @@ function renderPanel() {
       dialog('人物任命',talentDossier(g,talent,selected),'学府');
       bindAppointment(modal,g,talent,a=>{closeDialog();perform(a)});
     },
+    (armyId) => {
+      targetingArmyId = armyId;
+      tab = '';
+      refresh();
+      toast('请点击地图上的目标省区');
+    },
+    transferPreset,
   );
 }
 function search(q: string) {
@@ -599,7 +631,10 @@ function editValue() {
     res,
     old,
     value: op === 'add' ? old + val : op === 'sub' ? old - val : val,
-    valid: Number.isSafeInteger(val) && val >= 0,
+    valid: Number.isSafeInteger(val) && val >= 0 && (() => {
+      const nextVal = op === 'add' ? old + val : op === 'sub' ? old - val : val;
+      return Number.isSafeInteger(nextVal) && nextVal >= 0 && nextVal <= 999999999;
+    })(),
   };
 }
 function editPreview() {
@@ -704,6 +739,12 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (id === 'start-game') {
+    if ($('kind')) {
+      const prevKind = kind, prevStyle = style, prevSize = size, prevNations = nations, prevRatio = ratio, prevSeed = seed;
+      readSetup();
+      const mapChanged = kind !== prevKind || style !== prevStyle || size !== prevSize || nations !== prevNations || ratio !== prevRatio || seed !== prevSeed;
+      if (mapChanged) generate();
+    }
     begin();
     return;
   }
@@ -801,6 +842,45 @@ document.addEventListener('click', (e) => {
     refresh();
     return;
   }
+  if (id === 'quick-relief' && selected >= 0) {
+    perform({ type: 'relief', regions: [selected] });
+    return;
+  }
+  if (id === 'quick-recruit' && selected >= 0) {
+    perform({ type: 'recruit', region: selected, amount: 40 });
+    return;
+  }
+  if ((id === 'quick-transfer-to' || id === 'quick-transfer-from') && selected >= 0) {
+    transferPreset = id === 'quick-transfer-to' ? { to: selected } : { from: selected };
+    tab = '政务';
+    savedTab = '赈济';
+    refresh();
+    return;
+  }
+  if (id.startsWith('target-army-')) {
+    targetingArmyId = Number(id.slice(12));
+    tab = '';
+    refresh();
+    toast('请点击地图上的目标省区');
+    return;
+  }
+  if (id.startsWith('defend-army-')) {
+    perform({ type: 'defend', army: Number(id.slice(12)) });
+    return;
+  }
+  if (id === 'cancel-targeting') {
+    targetingArmyId = null;
+    closeDialog();
+    refresh();
+    return;
+  }
+  if (id === 'confirm-march') {
+    const army = Number(b.dataset.army), target = Number(b.dataset.target);
+    targetingArmyId = null;
+    closeDialog();
+    perform({ type: 'move', army, target });
+    return;
+  }
   if (id === 'editor' || id === 'setup-editor') {
     editor(scene === 'preview');
     return;
@@ -859,6 +939,7 @@ document.addEventListener('change', (e) => {
     player = +t.value;
     map.highlight(world.countries[player].capital);
   }
+  if (t.id === 'disaster') disaster = +t.value;
   if (t.id === 'win') mode = t.value as Options['victory'];
   if (t.id === 'res' && $('val')) {
     const g = scene === 'preview' ? draft : game;

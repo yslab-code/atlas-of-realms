@@ -2,7 +2,7 @@ import {hasPact,seat,supplyRoute,tradeUnitPrice,downstreamRegion,provinceFood,ty
 import {currentDecision,resolveDecision} from './council.js';
 export type StoryId='tutorial'|'jiuchuan'|'changping'|'dingzu'|'duhai';
 export interface Chronicle {
- choices:Record<string,string>;volume:number;tradeTurn:number;tradeStreak:number;supplied:number;chapterStart:number;evacuated?:number;
+ choices:Record<string,string>;volume:number;tradeTurn:number;tradeStreak:number;supplied:number;chapterStart:number;evacuated?:number;reliefTurn?:number;ch1TradeTurn?:number;ch1TradeGrain?:number;
 }
 export interface Story {
  id:StoryId;adapted:boolean;chapter:number;deadline:number;ended:boolean;ending:string;
@@ -104,7 +104,28 @@ export function makeStory(g:Game,id:StoryId,adapted:boolean):Story{
  }
  if((id==='changping'||id==='dingzu')&&!adapted){
   const names=id==='changping'?['赵胜','虞卿','廉颇']:['费祎','谯周','姜维'];
-  g.nations[g.player].talents.slice(0,3).forEach((t,i)=>{t.name=names[i];});
+  const roles:['governor','scholar','general']=['governor','scholar','general'];
+  const skills=[4,4,5],focuses:('civil'|'science'|'military')[]=['civil','science','military'];
+  const frontId=marks[1];
+  g.nations[g.player].talents.slice(0,3).forEach((t,i)=>{
+   t.name=names[i];t.focus=focuses[i];t.skill=skills[i];t.role=roles[i];
+   t.target=i===0?capital:i===2?0:-1;
+  });
+  const qinOrWei=g.nations[1].talents.slice(0,3);
+  const foeNames=id==='changping'?['范雎','郑国','白起']:['司马师','陈泰','邓艾'];
+  const foeCap=w.countries[1].capital;
+  qinOrWei.forEach((t,i)=>{
+   t.name=foeNames[i];t.focus=focuses[i];t.skill=[4,4,5][i];t.role=roles[i];
+   t.target=i===0?foeCap:i===2?0:-1;
+  });
+  if(id==='dingzu'&&g.nations[2]){
+   const wuCap=w.countries[2].capital;
+   g.nations[2].talents.slice(0,3).forEach((t,i)=>{
+    t.name=['诸葛恪','陆凯','陆抗'][i];t.focus=focuses[i];t.skill=[4,3,4][i];t.role=roles[i];
+    t.target=i===0?wuCap:i===2?0:-1;
+   });
+  }
+  if(frontId>=0)g.nations[g.player].armies[0].region=frontId;
  }
  if(id==='dingzu'&&!adapted){
   const treasury=[[270,145,110,90],[780,580,260,180],[470,340,180,120]];
@@ -132,8 +153,20 @@ export function makeStory(g:Game,id:StoryId,adapted:boolean):Story{
 }
 export const storyDecision=currentDecision;
 export const decideStory=resolveDecision;
+export function activeStoryLandmarks(g:Game){
+ const s=g.story;if(!s||s.ended)return [];
+ if(s.id==='jiuchuan')return s.chapter===1?[s.landmarks[0],s.landmarks[1],s.landmarks[2],...s.landmarks.slice(4)]:[s.landmarks[0],s.landmarks[1]];
+ return s.landmarks;
+}
 export function recordStoryTrade(g:Game,t:Trade){
- const s=g.story;if(!s||s.ended||s.id!=='jiuchuan'||s.chapter!==2)return;
+ const s=g.story;if(!s||s.ended||s.id!=='jiuchuan')return;
+ if(s.chapter===1&&t.buyer===g.player&&t.resource==='grain'){
+  const c=chronicle(s,g.turn);
+  if(c.ch1TradeTurn!==g.turn){c.ch1TradeTurn=g.turn;c.ch1TradeGrain=0;}
+  c.ch1TradeGrain=(c.ch1TradeGrain??0)+t.amount;
+  return;
+ }
+ if(s.chapter!==2)return;
  if(!((t.buyer===g.player&&t.seller===s.partner)||(t.seller===g.player&&t.buyer===s.partner))||!t.route.includes(s.landmarks[1]))return;
  const c=chronicle(s,g.turn);c.volume+=t.amount;
  if(c.tradeTurn!==g.turn){c.tradeStreak=c.tradeTurn===g.turn-1?c.tradeStreak+1:1;c.tradeTurn=g.turn;}
@@ -144,45 +177,82 @@ function politicalRoute(g:Game,s:Story){
  const owner=g.world.regions[s.landmarks[1]].owner;
  return (owner===g.player||hasPact(g,g.player,owner,['trade','alliance','passage']));
 }
+function reliefSource(g:Game,s:Story,preferred:number){
+ const minAmt=s.id==='tutorial'?1:12;
+ const [city,gate]=s.landmarks;
+ const reachableSource=(id:number)=>reachable(g,city,gate)&&reachable(g,gate,id);
+ const provAvail=(id:number)=>s.id==='tutorial'?g.provinces[id].food:Math.max(0,g.provinces[id].food-10);
+ if(provAvail(preferred)>=minAmt&&reachableSource(preferred))return {kind:'province' as const,id:preferred,owner:g.world.regions[preferred].owner,amount:Math.min(18,Math.floor(provAvail(preferred)))};
+ const owner=g.world.regions[preferred].owner;
+ const alt=g.world.regions.find(r=>r.owner===owner&&r.id!==city&&r.id!==gate&&provAvail(r.id)>=minAmt&&reachableSource(r.id));
+ if(alt)return {kind:'province' as const,id:alt.id,owner,amount:Math.min(18,Math.floor(provAvail(alt.id)))};
+ const cap=seat(g,owner);
+ if(s.id!=='tutorial'&&cap>=0&&g.nations[owner].grain>=20+minAmt&&reachableSource(cap))
+  return {kind:'treasury' as const,id:cap,owner,amount:Math.min(18,Math.floor(g.nations[owner].grain-20))};
+ return {kind:'none' as const,id:preferred,owner,amount:Math.floor(provAvail(preferred))};
+}
 export function storyObjectives(g:Game):Objective[]{
  const s=g.story;if(!s)return [];
  const [city,pass,source,second]=s.landmarks,n=g.nations[g.player],c=s.chronicle??fresh(s,g.turn);
  if(s.ended)return [val(s.ending,1,1,s.landmarks)];
- const gate=g.world.regions[pass].name,partner=g.world.countries[s.partner].name;
- if(s.id==='tutorial'||s.id==='duhai')return [val('恢复经'+gate+'的粮道',Number(reachable(g,city,pass)&&reachable(g,pass,source)),1,[city,pass,source]),
-  val(s.id==='tutorial'?'运抵赈粮批次':'按约从产粮地实际交付，每批至少12粮',s.delivered,s.id==='tutorial'?1:4,[source,city]),...(s.id==='duhai'?[val('议定后续领航人选',Number(!!c.choices.pilots),1,[pass])]:[])];
+ const gate=g.world.regions[pass].name,partner=g.world.countries[s.partner]?.name??'邻邦';
+ if(s.id==='tutorial'||s.id==='duhai'){
+  const src=s.id==='duhai'?reliefSource(g,s,source):null;
+  const gap=src&&src.kind==='none'&&src.amount<12?'（当前产粮地余粮仅 '+src.amount+' / 12）':'';
+  return [val('恢复经'+gate+'的粮道',Number(reachable(g,city,pass)&&reachable(g,pass,source)),1,[city,pass,source]),
+   val((s.id==='tutorial'?'运抵赈粮批次':'按约从产粮地实际交付，每批至少12粮')+gap,s.delivered,s.id==='tutorial'?1:4,[source,city]),...(s.id==='duhai'?[val('议定后续领航人选',Number(!!c.choices.pilots),1,[pass])]:[])];
+ }
  if(s.id==='jiuchuan'){
-  if(s.chapter===1)return [val('救济抵达京畿，每季至少12粮',s.delivered,3,[source,city]),val('批复堤工与赈济奏折',Number(!!c.choices.breach),1,s.landmarks.slice(4))];
+  if(s.chapter===1){
+   const src=reliefSource(g,s,source);
+   const gap=src.kind==='none'&&src.amount<12?'（当前余粮 '+src.amount+' / 12，可改用国仓或手动购粮）':'';
+   return [val('救济抵达京畿，每季至少12粮'+gap,s.delivered,3,[source,city]),val('批复堤工与赈济奏折',Number(!!c.choices.breach),1,s.landmarks.slice(4))];
+  }
   if(s.chapter===2)return [val('经'+gate+'与'+partner+'完成实际交割',c.volume,36,[pass]),val('连续交割的季度',c.tradeStreak,3,[pass]),val('议定关税',Number(!!c.choices.toll),1,[pass])];
   return [val('诸邦赴盟或取得争议关隘',Number((!!c.choices.congress&&hasPact(g,g.player,s.partner,['alliance']))||g.world.regions[pass].owner===g.player),1,[pass]),val('会盟议定后稳定京畿的季度',c.supplied,3,[city])];
  }
- if(s.id==='changping')return [val('守线：保有前线并与援国通商',Number(g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['trade','alliance'])),1,[pass,source]),
-  val('守线：援粮每季至少8单位抵达前线',s.delivered,3,[source,city,pass]),val('保民：保全至少八成半人口',population(g),Math.ceil(s.initialPopulation*.85),[city]),
-  val('保民：主力回都驻防，接收实际迁入的户口',n.armies.some(a=>a.id===0&&a.region===city&&a.defending)?c.evacuated??0:0,120,[pass,city])];
- return [val('固本：农政、水利与都城学校合计',n.tech[0]+n.tech[1]+g.provinces[city].buildings.school,3,[city,pass]),
-  val('固本：维持东邻盟约且前线有粮达三季',g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['alliance'])&&c.choices.envoy?c.supplied:0,3,[pass,second]),
+ if(s.id==='changping'){
+  const frontTroops=n.armies.filter(a=>a.region===pass).reduce((sum,a)=>sum+a.troops,0);
+  const capitalDefenders=n.armies.filter(a=>a.region===city&&a.defending).reduce((sum,a)=>sum+a.troops,0);
+  return [val('守线：保有前线并与援国通商',Number(g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['trade','alliance'])),1,[pass,source]),
+   val('守线：援粮每季至少8单位抵达前线',s.delivered,3,[source,city,pass]),val('保民：保全至少八成半人口',population(g),Math.ceil(s.initialPopulation*.85),[city]),
+   val('保民：撤回前线兵力、都城驻防≥120并安置户籍',frontTroops===0&&capitalDefenders>=120?c.evacuated??0:0,120,[pass,city])];
+ }
+ return [val('固本：农政水利合计两级且都城建学',Math.min(2,n.tech[0]+n.tech[1])+Math.min(1,g.provinces[city].buildings.school),3,[city,pass]),
+  val('固本：盟约维系且前线有粮达三季',g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['alliance'])&&c.choices.envoy?c.supplied:0,3,[pass,second]),
   val('进取：控制'+g.world.regions[source].name,Number(g.world.regions[source].owner===g.player),1,[source]),val('进取：积存军粮',n.grain,260,[pass])];
 }
 function finish(g:Game,text:string){const s=g.story!;s.ended=true;s.ending=text;g.victory=text;g.report.push(text+'。可继续经营本局。');}
 function reliefShipment(g:Game,s:Story,c:Chronicle){
- const [city,gate,source]=s.landmarks,origin=g.provinces[source],nation=g.nations[g.player];
+ const [city,gate,source]=s.landmarks,nation=g.nations[g.player];
  if(s.id!=='tutorial' && !c.choices[s.id==='duhai'?'charter':'breach'])return;
  if(!reachable(g,city,gate)||!reachable(g,gate,source))return;
  const owner=g.world.regions[source].owner,foreign=owner!==g.player;
  if(foreign && !(hasPact(g,g.player,owner,['trade','alliance'])||(s.id==='duhai'&&owner===s.partner&&c.choices.charter&&politicalRoute(g,s))))return;
- const available=s.id==='tutorial'?origin.food:Math.max(0,origin.food-10);
- const amount=Math.min(18,Math.floor(available));
- if(amount<(s.id==='tutorial'?1:12)){g.report.push('产粮地本季可供谷不足，船队停运。');return;}
+ const chosen=reliefSource(g,s,source);
+ if(chosen.kind==='none'){g.report.push('产粮地与转运仓本季可供谷不足，船队停运。');return;}
  const freight=s.id==='tutorial'?0:c.choices.charter==='escort'?3:5;
- const payment=foreign?amount*tradeUnitPrice(g,g.player,owner,'grain'):0;
+ const payment=foreign?chosen.amount*tradeUnitPrice(g,g.player,owner,'grain'):0;
  if(nation.gold<payment+freight){g.report.push('国库无法支付本季粮款与转运费，船队停运。');return;}
  nation.gold-=payment+freight;if(foreign)g.nations[owner].gold+=payment;
- origin.food-=amount;g.provinces[city].food+=amount;s.delivered++;
- g.report.push(g.world.regions[source].name+'送粮 '+amount+' 至'+g.world.regions[city].name+'，粮款 '+payment+' 金、运费 '+freight+' 金。');
+ if(chosen.kind==='province')g.provinces[chosen.id].food-=chosen.amount;
+ else g.nations[owner].grain-=chosen.amount;
+ g.provinces[city].food+=chosen.amount;s.delivered++;c.reliefTurn=g.turn;
+ g.report.push(g.world.regions[chosen.id].name+(chosen.kind==='treasury'?'国仓':'')+'送粮 '+chosen.amount+' 至'+g.world.regions[city].name+'，粮款 '+payment+' 金、运费 '+freight+' 金。');
 }
 export function advanceStory(g:Game,alliedGrain=0){
  const s=g.story!,n=g.nations[g.player],[city,pass]=s.landmarks,c=chronicle(s,g.turn);
  if(g.world.regions[g.world.countries[g.player].capital].owner!==g.player){finish(g,'失都：朝廷流离，故事结束');return;}
+ if(s.id==='jiuchuan'&&s.chapter>=2&&seat(g,s.partner)<0){
+  const gateOwner=g.world.regions[pass].owner;
+  const fallback=gateOwner!==g.player&&seat(g,gateOwner)>=0?gateOwner:g.world.countries.find(x=>x.id!==g.player&&seat(g,x.id)>=0)?.id;
+  if(fallback!==undefined){
+   s.partner=fallback;g.report.push('原约伙伴国已灭，转与'+g.world.countries[fallback].name+'续接商路与会盟。');
+  }else if(s.chapter===2){
+   s.chapters.push('开关');s.chapter=3;s.deadline=g.turn+15;s.delivered=0;c.chapterStart=g.turn+1;
+   g.report.push('域内诸邦已尽归合并，跳过开关直入第三章·会盟。');
+  }
+ }
  if(s.id==='changping'&&c.choices.evacuation==='escort'&&(c.evacuated??0)<120){
   const origin=g.world.regions[pass].owner===g.player?pass:g.world.regions.find(r=>r.owner===g.player&&r.id!==city&&r.neighbors.includes(city))?.id;
   if(origin!==undefined&&reachable(g,city,origin)&&n.grain>=6){
@@ -198,7 +268,11 @@ export function advanceStory(g:Game,alliedGrain=0){
   }else g.report.push('援粮已入国库，前线粮道中断，本季未能送达。');
  }
  if(s.id==='tutorial'||s.id==='duhai'||(s.id==='jiuchuan'&&s.chapter===1))reliefShipment(g,s,c);
- if(s.id==='dingzu'&&c.choices.transport&&g.world.regions[pass].owner===g.player&&provinceFood(g,pass).balance>=0)c.supplied++;
+ if(s.id==='jiuchuan'&&s.chapter===1&&c.reliefTurn!==g.turn&&c.ch1TradeTurn===g.turn&&(c.ch1TradeGrain??0)>=12&&reachable(g,city,pass)&&n.grain>=12){
+  n.grain-=12;g.provinces[city].food+=12;s.delivered++;c.reliefTurn=g.turn;
+  g.report.push('商约购粮转运 12 粮至'+g.world.regions[city].name+'，计入救济批次。');
+ }
+ if(s.id==='dingzu'&&c.choices.transport&&c.choices.envoy&&g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['alliance'])&&provinceFood(g,pass).balance>=0)c.supplied++;
  if(s.id==='jiuchuan'&&s.chapter===3&&c.choices.congress&&g.provinces[city].morale>=55)c.supplied++;
  if(s.id==='jiuchuan'&&s.chapter===2&&c.tradeTurn<g.turn)c.tradeStreak=0;
  const goals=storyObjectives(g),met=(i:number)=>goals[i].current>=goals[i].target;

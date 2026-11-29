@@ -1,4 +1,4 @@
-import {hasPact, seat, treatyNames, type Game, type Nation, type Action, type Result} from './rules.js';
+import {evacuateStrandedArmies, hasPact, seat, treatyNames, type Game, type Nation, type Action, type Result} from './rules.js';
 
 export interface War {a:number;b:number;since:number}
 type Bilateral = {a:number;b:number};
@@ -14,6 +14,12 @@ export function personality(g:Game,id:number):'扩张'|'商贸'|'守成'{
   if(id===1&&(scenario==='sanguo'||scenario==='changping'))return '扩张';
   const hash=Math.imul(id+1,2654435761)^g.world.seed;
   return (['扩张','商贸','守成'] as const)[(hash>>>0)%3];
+}
+export function traitDescription(g:Game,id:number){
+  const p=personality(g,id);
+  if(p==='扩张')return '尚武（征募物资减两成，战力 +3%）';
+  if(p==='商贸')return '通商（商约运量 +15，市场每级税入 +1 金）';
+  return '农本（各省仓容 +15，基础收成 +4%）';
 }
 export function diplomaticStatus(g:Game,a:number,b:number){
   if(hasPact(g,a,b,['truce']))return '停战';
@@ -49,13 +55,28 @@ function renege(g:Game,actor:number,partner:number){
   }
   g.treaties=g.treaties.filter(t=>!pair(t,actor,partner));
 }
-type DiplomaticOrder=Extract<Action,{type:'treaty'|'declare'|'breakPact'}>;
+type DiplomaticOrder=Extract<Action,{type:'treaty'|'declare'|'breakPact'|'gift'}>;
 export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,consent=false):Result{
   const partner=a.partner,n=g.nations[actor],other=g.nations[partner];
   if(!Number.isInteger(partner)||actor===partner||!other||seat(g,partner)<0||seat(g,actor)<0)return rejected('请选择仍有领土的外国');
   const contracts=g.treaties.filter(t=>pair(t,actor,partner));
   const war=g.wars?.find(w=>pair(w,actor,partner));
   const relation=n.relations[partner],country=g.world.countries[partner].name;
+  if(a.type==='gift'){
+    if(war)return rejected('双方交战中，无法遣使修好');
+    if(!['gold','goods'].includes(a.resource)||!Number.isSafeInteger(a.amount)||a.amount<20||a.amount>60)return rejected('修好赠礼须为 20 至 60 单位金钱或物资');
+    const readyAt=n.giftCooldowns?.[partner]??0;
+    if(readyAt>g.turn)return rejected('近期已向'+country+'致礼，须待第 '+readyAt+' 季后方可再修好');
+    if(n[a.resource]<a.amount)return rejected('国库'+(a.resource==='gold'?'金钱':'物资')+'不足 '+a.amount);
+    const gain=relation>=80?0:Math.min(80-relation,Math.max(2,Math.min(16,Math.floor(a.amount/4)-Math.max(0,Math.floor((relation-45)/10)))));
+    if(apply){
+      n[a.resource]-=a.amount;other[a.resource]+=a.amount;
+      n.relations[partner]=other.relations[actor]=clamp(relation+gain);
+      (n.giftCooldowns??={})[partner]=g.turn+4;
+      if(actor===g.player||partner===g.player)g.report.push(g.world.countries[actor].name+'遣使赠'+country+a.amount+(a.resource==='gold'?'金':'物资')+'，关系'+(gain?' +'+gain:'已达上限')+'。');
+    }
+    return accepted('赠'+country+a.amount+(a.resource==='gold'?'金':'物资')+'，关系 '+(gain?'+'+gain:'不变')+'（当前 '+relation+' → '+clamp(relation+gain)+'），冷却 4 季');
+  }
   if(a.type==='breakPact'||a.type==='declare'){
     if(a.type==='declare'&&war&&!hasPact(g,actor,partner,['truce']))return rejected('双方已经交战');
     if(a.type==='breakPact'&&!contracts.length)return rejected('双方没有可解除的条约');
@@ -68,6 +89,7 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
         n.relations[partner]=other.relations[actor]=Math.min(12,n.relations[partner]);
       }
       g.offers=g.offers.filter(o=>!(o.from===actor&&o.action.partner===partner||o.from===partner&&o.action.partner===actor));
+      evacuateStrandedArmies(g,actor,partner);
       if(actor===g.player||partner===g.player)g.report.push(g.world.countries[actor].name+(a.type==='declare'?'向':'解除与')+country+(a.type==='declare'?'宣战':'的条约')+cost+'。');
     }
     return accepted((a.type==='declare'?'向'+country+'宣战':'解除与'+country+'的条约')+cost);
@@ -97,7 +119,7 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
     if(a.kind==='peace'){
       g.wars=g.wars!.filter(w=>!pair(w,actor,partner));
       g.treaties=g.treaties.filter(t=>!pair(t,actor,partner)||t.kind!=='truce');
-      n.relations[partner]=other.relations[actor]=Math.max(30,relation);
+      n.relations[partner]=other.relations[actor]=Math.max(relation,Math.min(26,relation+12));
       if(cede!==undefined){
         const r=g.world.regions[cede];r.owner=partner;g.provinces[cede].tax=-1;
         const home=seat(g,actor);
@@ -122,7 +144,10 @@ export function honorTreaties(g:Game){
     const key=Math.min(t.a,t.b)*g.nations.length+Math.max(t.a,t.b);
     if(honored.has(key))continue;
     honored.add(key);
-    const a=g.nations[t.a],b=g.nations[t.b],current=a.relations[t.b],value=current<88?Math.min(88,current+2):current;
+    const a=g.nations[t.a],b=g.nations[t.b],current=a.relations[t.b];
+    const commonFoe=t.kind==='alliance'&&(g.wars??[]).some(w=>(w.a===t.a||w.b===t.a)&&atWar(g,t.b,w.a===t.a?w.b:w.a));
+    const cap=commonFoe?92:88,step=commonFoe?3:2;
+    const value=current<cap?Math.min(cap,current+step):current;
     a.relations[t.b]=b.relations[t.a]=value;
   }
   if(g.turn%8===0)for(let i=0;i<g.nations.length;i++)if(g.treaties.some(t=>t.a===i||t.b===i)){

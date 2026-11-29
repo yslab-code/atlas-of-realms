@@ -1,10 +1,12 @@
 // Orders from the eight government systems are previewed and committed through the rules API.
 import {
+  atWar,
   previewOrder,
   provinceFood,
   researchItems,
   researchEffects,
   tradeUnitPrice,
+  traitDescription,
   treatyNames,
   diplomaticStatus,
   personality,
@@ -17,6 +19,7 @@ import {
   type Focus,
   type Resource,
 } from './rules.js';
+import { activeStoryLandmarks } from './stories.js';
 import {talentRoster} from './portraits.js';
 import { esc, opts } from './ui-parts.js';
 export type GovernmentSection =
@@ -52,10 +55,12 @@ const levels: Pair[] = [
   [3, '3 级'],
 ];
 const construction: Record<Building, string> = {
-  warehouse: '粮仓',
-  school: '学校',
-  market: '市场',
-  levee: '堤防',
+  warehouse: '粮仓（+70~90仓容，45金18物）',
+  school: '学校（+1研究与育才，45金18物）',
+  market: '市场（增税与物资产出，45金18物）',
+  levee: '堤防（拦洪峰保河田，45金18物）',
+  fort: '关城（守城+12，守军+8%，35金45物）',
+  post: '驿站（+1金+25仓容，邻省余粮调拨，30金35物）',
 };
 const focuses: Record<Focus, string> = {
     civil: '民政',
@@ -70,6 +75,8 @@ export function renderGovernment(
   run: (a: Action) => void,
   locate: (id: number) => void,
   inspectTalent:(id:number)=>void,
+  pickTarget?: (armyId: number) => void,
+  transferPreset?: { from?: number; to?: number },
 ) {
   const n = g.nations[g.player],
     regions = g.world.regions,
@@ -158,7 +165,11 @@ export function renderGovernment(
       'build',
       '兴建',
     );
-  if (section === '赈济')
+  if (section === '赈济') {
+    const rich = own.slice().sort((a, b) => g.provinces[b.id].food - g.provinces[a.id].food)[0]?.id ?? local;
+    const hungry = own.find((r) => provinceFood(g, r.id).balance < 0)?.id ?? local;
+    const fromDefault = transferPreset?.from !== undefined && own.some((r) => r.id === transferPreset.from) ? transferPreset.from : rich;
+    const toDefault = transferPreset?.to !== undefined && own.some((r) => r.id === transferPreset.to) ? transferPreset.to : hungry;
     html = form(
       '调粮赈济',
       select(
@@ -170,9 +181,19 @@ export function renderGovernment(
       'relief',
       '开仓赈济',
     );
+    if (own.length > 1)
+      html += form(
+        '省际调粮',
+        select('调出省区', 'from', mine, fromDefault) +
+          select('调入省区', 'to', mine, toDefault === fromDefault ? own.find((r) => r.id !== fromDefault)?.id : toDefault) +
+          number('调运数量（1–80）', 'amount', 20, 1, 80),
+        'transfer',
+        '起运调粮',
+      );
+  }
   if (section === '条约') {
     const partners:Pair[]=foreign.map(([v,name])=>[v,name+' · '+diplomaticStatus(g,g.player,+v)+' · 关系 '+n.relations[+v]]);
-    html = '<p class="hint">本国信誉 '+reputation(n)+'。履约逐季增进关系，毁约会降低各国信任。</p>';
+    html = '<p class="hint">本国国风：'+esc(traitDescription(g,g.player))+'　信誉 '+reputation(n)+'。履约逐季增进关系，毁约会降低各国信任。</p>';
     html += form(
       '外交提案',
       select('对方国家', 'partner', partners, partner) +
@@ -180,6 +201,16 @@ export function renderGovernment(
         '<div data-peace-terms hidden>'+number('向对方赔款（金）','indemnity',0,0)+
         select('割让沿边省区','cede',[[-1,'不割地'],...mine],-1)+'</div>',
       'treaty', '派遣使节',
+    );
+    html += form(
+      '遣使修好',
+      select('对方国家', 'partner', partners, partner) +
+        '<div class="grid">' +
+        select('赠礼', 'resource', [['goods', '物资'], ['gold', '金钱']]) +
+        number('数量（20–60）', 'amount', 30, 20, 60) +
+        '</div>',
+      'gift',
+      '遣使致礼',
     );
     html += form('战和决断',select('对方国家','partner',partners,partner)+
       select('国书','decision',[['declare','宣战'],['breakPact','解除双方条约']]),'foreign-policy','签发国书');
@@ -229,7 +260,7 @@ export function renderGovernment(
     html = n.armies
       .map(
         (a) =>
-          `<div class="card"><h3>第 ${a.id + 1} 军　${a.troops} 人</h3><p>${esc(regions[a.region].name)} · ${a.target !== null ? '行往 ' + esc(regions[a.target].name) : a.defending ? '驻防中' : '待命'}</p></div>`,
+          `<div class="card"><h3>第 ${a.id + 1} 军　${a.troops} 人</h3><p>${esc(regions[a.region].name)} · ${a.target !== null ? '行往 ' + esc(regions[a.target].name) : a.defending ? '驻防中' : '待命'}</p>${pickTarget ? `<div class="actions"><button type="button" data-pick-target="${a.id}">地图选点行军</button></div>` : ''}</div>`,
       )
       .join('');
     html += form(
@@ -239,7 +270,25 @@ export function renderGovernment(
       'recruit',
       '征募',
     );
-    if (armyList.length)
+    if (armyList.length) {
+      const lead = n.armies[0];
+      const marks = new Set(activeStoryLandmarks(g));
+      const near = new Set<number>(selected >= 0 ? [selected] : []);
+      if (lead) for (const nb of regions[lead.region].neighbors) near.add(nb);
+      const front = new Set<number>();
+      for (const r of regions) {
+        if (marks.has(r.id) || (r.owner !== g.player && atWar(g, g.player, r.owner) && r.neighbors.some((v) => regions[v].owner === g.player)))
+          front.add(r.id);
+      }
+      const groupHtml = (label: string, list: typeof regions) =>
+        list.length
+          ? `<optgroup label="${esc(label)}">${opts(list.map((r) => [r.id, (r.owner === g.player ? '本国 · ' : countries[r.owner].name + ' · ') + r.name] as Pair), selected < 0 ? undefined : selected)}</optgroup>`
+          : '';
+      const nearList = regions.filter((r) => near.has(r.id));
+      const frontList = regions.filter((r) => !near.has(r.id) && front.has(r.id));
+      const ownRest = own.filter((r) => !near.has(r.id) && !front.has(r.id));
+      const foreignRest = regions.filter((r) => r.owner !== g.player && !near.has(r.id) && !front.has(r.id));
+      const targetSelect = `<label>目的地<select name="target">${groupHtml('选中与邻近省区', nearList)}${groupHtml('前线与任务地标', frontList)}${groupHtml('本国其他省区', ownRest)}${groupHtml('外国省区', foreignRest)}</select></label>`;
       html += form(
         '军团命令',
         select('军团', 'army', armyList) +
@@ -248,10 +297,11 @@ export function renderGovernment(
             ['defend', '就地防守'],
             ['merge', '合并同省驻军'],
           ]) +
-          select('目的地', 'target', all, selected < 0 ? undefined : selected),
+          targetSelect,
         'army',
         '签发军令',
       );
+    }
   }
   if (section === '科技') {
     const lines = ['农政', '水利', '军务', '商贸'];
@@ -325,8 +375,22 @@ export function renderGovernment(
         };
       case 'relief':
         return { type: 'relief', regions: ids() };
+      case 'transfer':
+        return {
+          type: 'transfer',
+          from: num('from'),
+          to: num('to'),
+          amount: num('amount'),
+        };
       case 'foreign-policy':
         return {type:s('decision')==='declare'?'declare':'breakPact',partner:num('partner')};
+      case 'gift':
+        return {
+          type: 'gift',
+          partner: num('partner'),
+          resource: s('resource') as 'gold' | 'goods',
+          amount: num('amount'),
+        };
       case 'treaty':{
         const kind=s('kind') as Pact,cede=num('cede');
         return {type:'treaty',kind,partner:num('partner'),
@@ -401,4 +465,6 @@ export function renderGovernment(
   }
   for (const b of host.querySelectorAll<HTMLButtonElement>('[data-target]'))
     b.onclick = () => locate(Number(b.dataset.target));
+  for (const b of host.querySelectorAll<HTMLButtonElement>('[data-pick-target]'))
+    b.onclick = () => pickTarget?.(Number(b.dataset.pickTarget));
 }

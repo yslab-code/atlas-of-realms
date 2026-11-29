@@ -1,11 +1,12 @@
-import {atWar,hasPact,reputation,seat,type Game,type Result} from './rules.js';
+import {atWar,hasPact,openEdge,reputation,seat,type Game,type Result} from './rules.js';
 import {chronicle} from './stories.js';
-declare module './rules.js' { interface Game {councilTurn?:number} }
+declare module './rules.js' { interface Game {councilTurn?:number;councilHistory?:Record<string,number>} }
 type Cost=Partial<Record<'gold'|'grain'|'goods',number>>;
 interface Choice {id:string;label:string;effect:string;cost:Cost;apply:()=>void}
 interface Decision {id:string;title:string;text:string;options:Choice[]}
 function audience(g:Game):Decision|null{
  const s=g.story,n=g.nations[g.player],capital=seat(g,g.player);if(capital<0)return null;
+ const own=g.world.regions.filter(r=>r.owner===g.player);
  const partner=s&&!s.ended?s.partner:g.world.countries.find(c=>c.id!==g.player&&seat(g,c.id)>=0&&!atWar(g,g.player,c.id))?.id;
  const foreign=partner!==undefined?g.nations[partner]:undefined;
  const name=partner!==undefined?g.world.countries[partner].name:'邻邦';
@@ -13,7 +14,7 @@ function audience(g:Game):Decision|null{
  const cityP=g.provinces[city],front=g.provinces[gate],place=g.world.regions[gate].name;
  const key=s?.chronicle?.choices??{},year=g.turn;
  const choice=(id:string,label:string,effect:string,cost:Cost,apply:()=>void):Choice=>({id,label,effect,cost,apply});
- function relations(points:number){if(partner!==undefined&&foreign)n.relations[partner]=foreign.relations[g.player]=Math.max(0,Math.min(100,n.relations[partner]+points));}
+ function relations(points:number,who=partner){if(who!==undefined&&g.nations[who])n.relations[who]=g.nations[who].relations[g.player]=Math.max(0,Math.min(100,n.relations[who]+points));}
  const morale=(p:typeof cityP,points:number)=>{p.morale=Math.max(0,Math.min(100,p.morale+points));};
  const card=(id:string,title:string,text:string,...options:Choice[])=>({id,title,text,options});
  if(s&&!s.ended&&s.id!=='tutorial'){
@@ -22,14 +23,14 @@ function audience(g:Game):Decision|null{
    const holdsFront=g.world.regions[gate].owner===g.player,stationed=holdsFront&&n.armies.some(a=>a.region===gate);
    if(!key.command)return card('command','军议 · 守垒还是易将',historical?'长平壁垒前，廉颇主张持重。邯郸来书催战，前线军粮却日日见少。':'前线主将请求坚守，朝中群臣要求易将进击。',
     choice('hold',stationed?'留将固垒':holdsFront?'预备前线仓粮':'整备都畿粮仓',stationed?'从国库拨40粮至前线，驻军恢复防守。':holdsFront?'国库拨40粮至本国前线仓。':'原前线已失，国库拨40粮入都城仓。',{grain:40},()=>{(holdsFront?front:cityP).food+=40;for(const a of n.armies.filter(a=>holdsFront&&a.region===gate)){a.target=null;a.defending=true;}}),
-    ...(stationed?[choice('levy',historical?'改用赵括':'提拔前军都尉','更换前军主将，就地征30丁补员，前线民心−8；敌军接壤时主动出击。',{},()=>{
+    ...(stationed?[choice('levy',historical?'改用赵括':'提拔前军都尉','更换前军主将，就地征30丁补员，前线民心−8；敌军接壤时当季主动出击。',{},()=>{
      const a=n.armies.find(a=>a.region===gate);
      if(!a)return;
      if(front.population>110){a.troops+=30;front.population-=30;}
      for(const t of n.talents)if(t.role==='general'&&t.target===a.id){t.role='idle';t.target=-1;}
      n.talents.push({id:n.nextTalent++,name:historical?'赵括':'前军都尉',focus:'military',skill:3,role:'general',target:a.id,retire:g.turn+48});
-     const foe=g.world.regions[gate].neighbors.find(i=>atWar(g,g.player,g.world.regions[i].owner));
-     if(foe!==undefined){a.target=foe;a.against=g.world.regions[foe].owner;a.defending=false;}
+     const foe=g.world.regions[gate].neighbors.find(i=>atWar(g,g.player,g.world.regions[i].owner)&&openEdge(g,gate,i))??g.world.regions[gate].neighbors.find(i=>atWar(g,g.player,g.world.regions[i].owner));
+     if(foe!==undefined){a.target=foe;a.against=g.world.regions[foe].owner;a.defending=false;a.lockedUntil=g.turn;}
      morale(front,-8);
     })]:[]));
    if(!key.aid&&year>=3){
@@ -40,12 +41,15 @@ function audience(g:Game):Decision|null{
      for(const a of n.armies.filter(a=>a.region===border.id)){a.region=capital;a.target=null;a.defending=true;}
      for(const t of n.talents)if(t.role==='governor'&&t.target===border.id){t.role='idle';t.target=-1;}relations(38);
     }));
-    options.push(choice('levy','强征民夫运粮','前线民心−10，本国从京畿粮仓转运最多30粮；保留国库现款。',{},()=>{const ration=Math.min(30,cityP.food);cityP.food-=ration;front.food+=ration;morale(front,-10);}));
+    options.push(choice('levy','强征民夫运粮','前线民心−10，从京畿粮仓转运最多30粮；魏国关系不变（后续需另行修好）。',{},()=>{const ration=Math.min(30,cityP.food);cityP.food-=ration;front.food+=ration;morale(front,-10);}));
     return card('aid','使书 · 援粮的代价',name+'暂拒无保的粮约。使者要求抵押，边地的父老则希望留在故国。',...options);
    }
    if(!key.evacuation&&year>=6)return card('evacuation','户籍 · 安置前线军民','守线与撤防尚可选择。转移民户的人力与路粮必须先落实。',
     choice('escort','开路安置民户','支20粮安营，民心+5。此后每季耗6粮，沿可通行粮道最多护送40人，累计120人。',{grain:20},()=>{morale(cityP,5);}),
     choice('remain','留民协防','前线获得20粮，民心+4；仍以守线为目标。',{grain:20},()=>{front.food+=20;morale(front,4);}));
+   if(key.command&&key.aid&&key.evacuation&&!key.rumor&&year>=8&&stationed)return card('rumor','密报 · 敌营反间流言','细作报称敌方散布主将怯战流言。是重整壁垒、还是借流言省粮诱敌？',
+    choice('steady','清查流言固垒','支30金犒军，前线民心+6、前线增筑1级关城（未满三级时）。',{gold:30},()=>{morale(front,6);front.buildings.fort=Math.min(3,(front.buildings.fort??0)+1);}),
+    choice('decoy','将计就计减耗','前线军粮额外耗减半，国仓得20粮，但信誉−4。',{},()=>{front.extraRations=Math.max(0,Math.floor((front.extraRations??12)/2));n.grain+=20;n.reputation=Math.max(0,reputation(n)-4);}));
   }
   if(s.id==='dingzu'){
    if(!key.transport)return card('transport','军府 · 栈道脚价',historical?'费祎守汉川，姜维请粮。山道上的役夫与驮畜使汉中驻军满额时每季多耗十八份粮。':'前沿驻军满额时每季另耗十八份粮，粮官出具了两份调度案。',
@@ -54,11 +58,14 @@ function audience(g:Game):Decision|null{
    if(!key.envoy&&year>=4)return card('envoy','盟书 · 东来的讯问',name+'使者询问西线军期。送出物资可以修睦，也可只互通边报。',
     choice('gifts','出使通好','赠24物资，关系+22；休战期间可继谈盟约。',{goods:24},()=>{if(foreign)foreign.goods+=24;relations(22);}),
     choice('letters','交换边报','研究+5、关系+6。保留国库物资。',{},()=>{n.research+=5;relations(6);}));
+   if(key.transport&&key.envoy&&!key.qishan&&year>=7&&g.world.regions[gate].owner===g.player)return card('qishan','军议 · 前线屯垦与北伐','汉中军府上呈两案：或发物资整备兵甲伺机出击，或就地屯田减耗积谷。',
+    choice('arms','整备出征军械','耗40物资，前线增募35兵（不耗人口民心），军备充实。',{goods:40},()=>{const a=n.armies.find(x=>x.region===gate)??n.armies[0];if(a)a.troops+=35;}),
+    choice('tuntian','汉中屯田积粮','耗25金开垦屯田，前线存粮+28、国仓+24。',{gold:25},()=>{front.food+=28;n.grain+=24;}));
   }
   if(s.id==='jiuchuan'){
    if(s.chapter===1&&!key.breach)return card('breach','断漕 · 河伯急递','河鼓连响，决口冲下来的泥沙堵住了粮船。京畿催赈，粮埠掌柜要知道谁付船钱。',
-    choice('grant','给粮户发赈票','拨30金，京畿民心+9，邻埠关系+10；另行签约购粮。',{gold:30},()=>{morale(cityP,9);relations(10);}),
-    choice('dyke','先抢修河堤','用35物资修补下游一处堤防；救助本地口粮。',{goods:35},()=>{const p=g.provinces[s.landmarks[5]??city];p.buildings.levee=Math.min(3,p.buildings.levee+1);if(p.disaster?.kind==='洪水')p.disaster=null;morale(cityP,2);}));
+    choice('grant','给粮户发赈票','拨30金，京畿民心+9，邻埠关系+10；缔约通商后自动转运，手动购粮亦可计入。',{gold:30},()=>{morale(cityP,9);relations(10);}),
+    choice('dyke','先抢修河堤','用35物资修补下游堤防，兼拨18粮救助本地口粮。',{goods:35},()=>{const p=g.provinces[s.landmarks[5]??city];p.buildings.levee=Math.min(3,p.buildings.levee+1);p.food+=18;if(p.disaster?.kind==='洪水')p.disaster=null;morale(cityP,2);}));
    if(s.chapter===2&&!key.toll)return card('toll','开关 · 两张关单',place+'关吏临时加税，邻国船户因此压货。商人要求连续三季实际交割后才肯复航。',
     choice('honor','兑付旧约','支付36金给对岸，关系+12；保持船户的信任。',{gold:36},()=>{if(foreign)foreign.gold+=36;relations(12);}),
     choice('seize','征用扣押的商货','征得邻埠最多28物资，关系−12、信誉−9，后章赴盟要加付保证金。',{},()=>{if(foreign){const taken=Math.min(28,foreign.goods);foreign.goods-=taken;n.goods+=taken;}relations(-12);n.reputation=Math.max(0,reputation(n)-9);}));
@@ -78,23 +85,86 @@ function audience(g:Game):Decision|null{
     choice('levy','征调本地水手','节省现款，受援城民心−5。',{},()=>{morale(cityP,-5);}));
   }
  }
- // Free campaigns and completed stories receive seasonal petitions from the live economy.
- if((s&&!s.ended)||g.councilTurn===year||year<4||year%4!==0)return null;
- const hungry=g.world.regions.find(r=>r.owner===g.player&&g.provinces[r.id].food<6);
- if(hungry&&n.shortage>0)return card('shortage-'+year,'急奏 · '+hungry.name+'粮价骤起','当地存粮即将告罄，商人和官仓分别呈上补给方案。',
-  choice('grain','从国仓赈给','拨国粮30至当地，民心+6。',{grain:30},()=>{g.provinces[hungry.id].food+=30;morale(g.provinces[hungry.id],6);}),
-  choice('reserve','留粮保军','国库存粮留作军需，当地民心−4。',{},()=>{morale(g.provinces[hungry.id],-4);}));
-
- const local=n.talents.find(t=>t.role==='idle'&&t.skill<5),phase=Math.floor(year/4)%3;
- if(phase===1&&local)return card('academy-'+year,'学府 · 新编乡牒',local.name+'整理出一册地方舆图，学官希望派其出访采风。',
+ // Free campaigns and completed stories receive seasonal petitions driven by live state.
+ if((s&&!s.ended)||g.councilTurn===year||year<3||year%3!==0)return null;
+ const hist=g.councilHistory??{};
+ const ready=(k:string,cd=9)=>year-(hist[k]??-99)>=cd;
+ const hungry=own.find(r=>g.provinces[r.id].food<8);
+ if(hungry&&(n.shortage>0||hungry.id===capital)&&ready('shortage',6))
+  return card('shortage-'+year,'急奏 · '+hungry.name+'粮价骤起','当地存粮即将告罄，商人和官仓分别呈上补给方案。',
+   choice('grain','从国仓赈给','拨国粮30至当地，民心+6。',{grain:30},()=>{g.provinces[hungry.id].food+=30;morale(g.provinces[hungry.id],6);}),
+   choice('reserve','平粜限价保军','拨20金补贴市价、省粮+14，民心−2。',{gold:20},()=>{g.provinces[hungry.id].food+=14;morale(g.provinces[hungry.id],-2);}));
+ const floodWarn=g.forecast.find(f=>f.kind==='洪水'&&g.world.regions[f.region].owner===g.player);
+ if(floodWarn&&ready('flood',6)){
+  const r=g.world.regions[floodWarn.region],p=g.provinces[r.id];
+  return card('flood-'+year,'河工 · '+r.name+'水患预警','气象官报称'+r.name+'将逢洪水，工部与地方各自请示应对。',
+   choice('dyke','急调物资抢筑堤防','耗30物资直接修筑1级堤防（受限3级），民心+3。',{goods:30},()=>{p.buildings.levee=Math.min(3,p.buildings.levee+1);morale(p,3);}),
+   choice('evac','高地避险保粮','拨20金安置低洼民户，本省增粮16、民心+1。',{gold:20},()=>{p.food+=16;morale(p,1);}));
+ }
+ const drought=own.find(r=>g.provinces[r.id].disaster?.kind==='旱灾');
+ if(drought&&ready('drought',6)){
+  const p=g.provinces[drought.id];
+  return card('drought-'+year,'旱情 · '+drought.name+'减产告急','旱魃肆虐，地方奏请减税免役或跨区调粮接济。',
+   choice('remit','免税安民','本季该省免征（税级设为0），民心+6。',{},()=>{p.tax=0;morale(p,6);}),
+   choice('cart','官府调运救荒','耗25金25物资自邻近集散转运24粮至当地。',{gold:25,goods:25},()=>{p.food+=24;morale(p,2);}));
+ }
+ const frontier=own.find(r=>r.neighbors.some(v=>atWar(g,g.player,g.world.regions[v].owner))&&(g.provinces[r.id].buildings.fort??0)<3);
+ if(frontier&&ready('frontier',6)){
+  const fp=g.provinces[frontier.id];
+  return card('frontier-'+year,'边警 · '+frontier.name+'前线吃紧','敌军逼近边地，前线将领与守吏请示增兵或修筑关城。',
+   choice('fortify','拨料筑关固守','耗35物资在'+frontier.name+'增筑1级关城，当地民心+3。',{goods:35},()=>{fp.buildings.fort=Math.min(3,(fp.buildings.fort??0)+1);morale(fp,3);}),
+   choice('levy','重赏募兵驰援','拨45金于当地募壮丁35人入伍（不耗物资）。',{gold:45},()=>{const a=n.armies.find(x=>x.region===frontier.id)||n.armies[0];if(a)a.troops+=35;else n.armies.push({id:n.nextArmy++,region:frontier.id,troops:35,target:null,defending:true});}));
+ }
+ if((g.wars??[]).some(w=>w.a===g.player||w.b===g.player)&&n.goods>=50&&ready('warlog',6)){
+  return card('warlog-'+year,'军需 · 兵甲整备','战事方殷，兵部议请动用库存物资精造军械或折变充饷。',
+   choice('arm','精造军械充实主力','耗50物资，主力军团增补30名整编精兵，研究+4。',{goods:50},()=>{const a=n.armies.slice().sort((x,y)=>y.troops-x.troops)[0];if(a)a.troops+=30;n.research+=4;}),
+   choice('sell','军械折价变现','耗40物资换取55金充作军饷。',{goods:40},()=>{n.gold+=55;}));
+ }
+ if(n.goods>=Math.max(120,own.length*20)&&ready('surplus',9)){
+  const target=own.find(r=>(g.provinces[r.id].buildings.post??0)<3)??own[0];
+  return card('surplus-'+year,'工部 · 库藏充盈建置','官库物资充沛，工部建言沿驿路兴建驿站或外销生财。',
+   choice('post','兴建驿站通漕','耗70物资于'+target.name+'增筑1级驿站，并获15金商税。',{goods:70},()=>{const p=g.provinces[target.id];p.buildings.post=Math.min(3,(p.buildings.post??0)+1);n.gold+=15;}),
+   choice('export','整批平价出清','耗80物资换取95金入国库。',{goods:80},()=>{n.gold+=95;}));
+ }
+ const ally=g.treaties.find(t=>t.kind==='alliance'&&(t.a===g.player||t.b===g.player));
+ if(ally&&ready('alliance',9)){
+  const aid=ally.a===g.player?ally.b:ally.a,aname=g.world.countries[aid].name;
+  return card('alliance-'+year,'盟约 · '+aname+'遣使会商','盟国使者来议边备与互市细则。',
+   choice('aid','赠物固盟','赠35物资予'+aname+'，双方关系+10、本国信誉+3。',{goods:35},()=>{g.nations[aid].goods+=35;relations(10,aid);n.reputation=Math.min(100,reputation(n)+3);}),
+   choice('pact','互核商册','研究+6、国库得20金，双方关系保持平稳。',{},()=>{n.research+=6;n.gold+=20;}));
+ }
+ const port=own.find(r=>r.port);
+ if(port&&ready('port',9)){
+  return card('port-'+year,'海埠 · '+port.name+'市舶章程','海港商船日增，市舶司请定税则与护航章程。',
+   choice('low','薄税招徕商舶','免收额外税，获研究+5及18物资，民心+3。',{},()=>{n.research+=5;n.goods+=18;morale(g.provinces[port.id],3);}),
+   choice('tax','征关充实盐铁','征得48金与12粮，当地民心−2。',{},()=>{n.gold+=48;n.grain+=12;morale(g.provinces[port.id],-2);}));
+ }
+ const local=n.talents.find(t=>t.role==='idle'&&t.skill<5);
+ if(local&&ready('academy',9))return card('academy-'+year,'学府 · 新编乡牒',local.name+'整理出一册地方舆图，学官希望派其出访采风。',
   choice('study','资助访学','拨20金，'+local.name+'才干+1。',{gold:20},()=>{local.skill++;}),
-  choice('archive','收入官藏','研究+4，保留差旅费。',{},()=>{n.research+=4;}));
- if(phase===2&&foreign)return card('embassy-'+year,'外交 · 邻国的修聘',name+'遣使请求互通边情。',
-  choice('host','以礼接使','支付12金，双方关系+6。',{gold:12},()=>{foreign.gold+=12;relations(6);}),
-  choice('delay','暂缓修聘','挡回使团，关系−2。',{},()=>{relations(-2);}));
+  choice('archive','收入官藏','研究+6，保留差旅费。',{},()=>{n.research+=6;}));
+ const phase=Math.floor(year/3)%6;
+ if(phase===1&&foreign&&ready('embassy',6))return card('embassy-'+year,'外交 · 邻国的修聘',name+'遣使请求互通边情。',
+  choice('host','以礼接使','支付12金，双方关系+8。',{gold:12},()=>{foreign.gold+=12;relations(8);}),
+  choice('delay','暂缓修聘','挡回使团，关系−2，研究+2。',{},()=>{relations(-2);n.research+=2;}));
+ if(phase===2&&ready('granary',9))return card('granary-'+year,'仓政 · 常平籴粜','户曹呈上都城粮仓修缮与保甲清查两份议案。',
+  choice('expand','修缮首府仓廪','耗30金20物资，首府粮仓升1级（上限3）。',{gold:30,goods:20},()=>{cityP.buildings.warehouse=Math.min(3,cityP.buildings.warehouse+1);}),
+  choice('census','清查户籍增丁','耗15粮犒吏，首府人口+45、研究+3。',{grain:15},()=>{cityP.population+=45;n.research+=3;}));
+ if(phase===3&&own.some(r=>r.river)&&ready('river',9)){
+  const rv=own.find(r=>r.river)!;
+  return card('river-'+year,'水利 · '+rv.name+'清淤疏浚','沿岸河道泥沙淤积，水官建议趁水落清淤或改兴陆驿。',
+   choice('dredge','征料疏浚河道','耗30物资，'+rv.name+'存粮+22、民心+3。',{goods:30},()=>{g.provinces[rv.id].food+=22;morale(g.provinces[rv.id],3);}),
+   choice('road','改整陆路商途','耗20金，国库研究+6、国仓物资+15。',{gold:20},()=>{n.research+=6;n.goods+=15;}));
+ }
+ if(phase===4&&n.armies.length&&ready('veteran',9))return card('veteran-'+year,'军制 · 屯田还是扩营','兵部呈报老卒安置与前线补员两案。',
+  choice('tuntian','拨田军屯','耗25物资，全国增粮35、主力兵民心安稳。',{goods:25},()=>{n.grain+=35;morale(cityP,3);}),
+  choice('drill','合营操练','耗30金，主力军团增补25人、研究+3。',{gold:30},()=>{const a=n.armies[0];if(a)a.troops+=25;n.research+=3;}));
+ if(phase===5&&n.talents.length<8&&ready('recommend',12))return card('recommend-'+year,'举贤 · 乡举里选','郡县保举贤能，或留财赏赐在职有功之臣。',
+  choice('hire','礼聘贤能','耗40金，育才学席进度直接+4（若无学席则研究+12）。',{gold:40},()=>{if(n.schooling)n.schooling.progress+=4;else n.research+=12;}),
+  choice('reward','赏励现职群吏','耗20物资，首府与各处民心+3、信誉+2。',{goods:20},()=>{morale(cityP,3);n.reputation=Math.min(100,reputation(n)+2);}));
  return card('market-'+year,'市署 · 粮商议价',n.shortage?'地方口粮告罄，仓吏请求赈给。':'粮商在都城呈递账目，建议趁本季备荒。',
   choice('release','拨粮平粜','国库拨25粮至首府，民心+5。',{grain:25},()=>{g.provinces[capital].food+=25;morale(g.provinces[capital],5);}),
-  choice('survey','命市吏核价','研究+2，保留粮仓。',{},()=>{n.research+=2;}));
+  choice('survey','命市吏核价','研究+4，保留粮仓。',{},()=>{n.research+=4;}));
 }
 export function currentDecision(g:Game){
  const card=audience(g);if(!card)return null;
@@ -107,7 +177,12 @@ export function resolveDecision(g:Game,event:string,id:string,apply:boolean):Res
  if(entries.some(([resource,cost])=>g.nations[g.player][resource]<cost))return {ok:false,message:'国库不足以执行这项批复。'};
  if(apply){
   for(const [resource,cost] of entries)g.nations[g.player][resource]-=cost;selected.apply();
-  if(g.story&&!g.story.ended)chronicle(g.story,g.turn).choices[event]=id;else g.councilTurn=g.turn;
+  if(g.story&&!g.story.ended)chronicle(g.story,g.turn).choices[event]=id;
+  else{
+   g.councilTurn=g.turn;
+   const base=event.split('-')[0];
+   (g.councilHistory??={})[base]=g.turn;
+  }
   g.report.push(card.title+'：'+selected.label+'。'+selected.effect);
  }
  return {ok:true,message:selected.effect};
