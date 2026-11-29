@@ -1,8 +1,11 @@
 import {riverDrainage,type World} from './world.js';
 import {atWar, honorTreaties, initializeDiplomacy, negotiate, personality, type War} from './diplomacy.js';
-import {planFront, desiredArmySize} from './strategy.js';
+import {planFront, desiredArmySize, planDiplomacy} from './strategy.js';
+import {difficultyNames, ensureLeaders, effectiveDifficulty, type ConductStyle, type Difficulty, type LeaderGoal, type LeaderProfile} from './leaders.js';
 export {atWar, diplomaticStatus, personality, reputation, traitDescription} from './diplomacy.js';
+export {difficultyNames, effectiveDifficulty, ensureLeaders, leaderIntentSummary, publicObservation, type ConductStyle, type Difficulty, type LeaderGoal, type LeaderProfile} from './leaders.js';
 import {decideStory, advanceStory, makeStory, recordStoryTrade, storyObjectives, type Story, type StoryId} from './stories.js';
+import {advanceChallenge, challengeObjectives} from './challenges.js';
 
 export type Resource = 'gold'|'grain'|'goods'|'research';
 export type Building = 'warehouse'|'school'|'market'|'levee'|'fort'|'post';
@@ -10,19 +13,58 @@ export type Focus = 'civil'|'science'|'military';
 export type Role = 'idle'|'governor'|'scholar'|'general';
 export type Pact = 'truce'|'passage'|'trade'|'alliance'|'peace';
 export type Victory = 'unity'|'trade'|'score'|'sandbox';
+export type Playstyle = 'quick'|'deep'|'story'|'challenge';
+export type ChallengeId = 'challenge_pass'|'challenge_hold'|'challenge_trade'|'challenge_prefecture';
 export interface Talent {id:number;name:string;focus:Focus;skill:number;role:Role;target:number;retire:number}
-export interface Army {id:number;region:number;troops:number;target:number|null;defending:boolean;against?:number;lockedUntil?:number}
+export interface Army {
+  id:number;region:number;troops:number;target:number|null;defending:boolean;against?:number;lockedUntil?:number;
+  originRegion?:number;parentArmy?:number;dispatchedTurn?:number;movedSteps?:number;
+}
 export interface Nation {
   gold:number;grain:number;goods:number;research:number;tax:number;areaTaxes?:Record<number,number>;
   budgets:{army:number;education:number;water:number};tech:number[];studying:number|null;
   talents:Talent[];armies:Army[];schooling:{focus:Focus;progress:number}|null;
   nextTalent:number;nextArmy:number;relations:number[];shortage:number;reputation?:number;
   giftCooldowns?:Record<number,number>;
+  leader?:LeaderProfile;
+  rejectedOffers?:Record<string,number>;
 }
 export interface Province {
   population:number;food:number;morale:number;tax:number;buildings:Record<Building,number>;
   disaster:{kind:'洪水'|'旱灾'|'风暴';remaining:number}|null;
   extraRations?:number;
+  cityTier?:number;
+  retainedTax?:boolean;
+  cityUpgrade?:{remaining:number};
+  lastDefense?:{turn:number;attacker:number;won:boolean;fortBonus:number;losses:number};
+  buildingLog?:{turn:number;warehouseSaved?:number;postSent?:number;postTargets?:string[];leveeBlocked?:boolean;marketGold?:number;marketGoods?:number};
+}
+export interface Mandate {
+  id:string;
+  kind:'relief_commission'|'tax_remission'|'frontier_retention';
+  title:string;
+  sponsorTalentId?:number;
+  executorTalentId?:number;
+  regionId:number;
+  altRegionId?:number;
+  quota:number;
+  delivered:number;
+  reservedGrain?:number;
+  startTurn:number;
+  expiresTurn:number;
+  status:'active'|'completed'|'revoked'|'expired';
+  savedTax?:number;
+  actualRemittedGold?:number;
+  summary?:string;
+}
+export interface ChronicleEntry {
+  turn:number;year:number;season:string;
+  kind:'mandate'|'policy'|'battle'|'building'|'frontier'|'winter';
+  title:string;text:string;regions:number[];
+}
+export interface SeasonEvent {
+  kind:'battle'|'capture'|'move'|'diplomacy'|'governance';
+  major:boolean;title:string;summary:string;region?:number;factors?:string[];
 }
 export interface Treaty {a:number;b:number;kind:Pact;remaining:number}
 export interface Trade {buyer:number;seller:number;resource:'grain'|'goods';amount:number;remaining:number;route:number[];via:number[];blocked:number|null}
@@ -33,8 +75,19 @@ export interface Game {
   offers:{id:number;from:number;expires:number;label:string;action:Extract<Action,{type:'treaty'|'trade'}>}[];
   councilHistory?:Record<string,number>;
   lostProvince?:{region:number;turn:number;enemy:number};
+  playstyle?:Playstyle;
+  aiDifficulty?:Difficulty;
+  conquestStreaks?:number[];
+  mandates?:Mandate[];
+  chronicleLog?:ChronicleEntry[];
+  seasonEvents?:SeasonEvent[];
+  challengeId?:ChallengeId;
+  challengeMeta?:Record<string,number>;
 }
-export interface Options {player:number;story?:StoryId;adapted?:boolean;victory?:Victory;disaster?:number}
+export interface Options {
+  player:number;story?:StoryId;adapted?:boolean;victory?:Victory;disaster?:number;
+  playstyle?:Playstyle;aiDifficulty?:Difficulty;difficultyOverrides?:Record<number,Difficulty>;challenge?:ChallengeId;
+}
 export interface Result {ok:boolean;message:string}
 export type Action =
   | {type:'storyChoice';event:string;choice:string}
@@ -43,6 +96,13 @@ export type Action =
   | {type:'policy';regions:number[];tax:number} | {type:'recruit';region:number;amount:number}
   | {type:'areaTax';macro:number;tax:number}
   | {type:'move';army:number;target:number} | {type:'defend';army:number} | {type:'merge';army:number}
+  | {type:'dispatch';army:number;target:number;amount:number;confirmHostile?:boolean}
+  | {type:'cancelOrder';army:number}
+  | {type:'modifyOrder';army:number;target:number;amount:number;confirmHostile?:boolean}
+  | {type:'taxRemission';region:number;seasons?:number}
+  | {type:'frontierRetention';region:number;grant:boolean}
+  | {type:'upgradeCity';region:number}
+  | {type:'setDifficulty';difficulty:Difficulty;nation?:number|'clearAll'}
   | {type:'declare';partner:number} | {type:'breakPact';partner:number}
   | {type:'gift';partner:number;resource:'gold'|'goods';amount:number}
   | {type:'treaty';partner:number;kind:Pact;indemnity?:number;cede?:number} | {type:'trade';partner:number;resource:'grain'|'goods';amount:number;seasons:number;buy:boolean;via?:number[]}
@@ -94,11 +154,20 @@ export function createGame(source:World,options:Options):Game {
    relations:world.countries.map(()=>40),shortage:0};
   for(const focus of focuses)addTalent(n,focus,1,world.seed,c.id);return n;
  });
+ const playstyle:Playstyle=options.playstyle??(options.story?'story':options.challenge?'challenge':'deep');
  const g:Game={schemaVersion:1,world,player:options.player,turn:1,rng:(world.seed^0x762391)>>>0,nations,provinces,treaties:[],trades:[],
  report:['春季国报已送达。点击省区了解供粮与民情。'],victory:'',mode:options.victory??'sandbox',streak:0,modifier:false,modified:false,story:null,
- disasterRate:limit(options.disaster??(world.options.disasters/2),0,1),forecast:[],offers:[]};
+ disasterRate:limit(options.disaster??(world.options.disasters/2),0,1),forecast:[],offers:[],
+ playstyle,aiDifficulty:options.aiDifficulty??'normal',...(options.challenge?{challengeId:options.challenge}:{})};
  if(options.story)g.story=makeStory(g,options.story,options.adapted??false);
  initializeDiplomacy(g);
+ ensureLeaders(g);
+ if(options.difficultyOverrides){
+  for(const [k,diff] of Object.entries(options.difficultyOverrides)){
+   const nid=Number(k);
+   if(g.nations[nid]?.leader)g.nations[nid].leader!.difficulty=diff;
+  }
+ }
  return g;
 }
 export function isGame(x:unknown):x is Game {
@@ -115,7 +184,13 @@ export function isGame(x:unknown):x is Game {
  if(!g.forecast.every(f=>f&&int(f.region,0,g.provinces.length-1)&&(f.upstream===undefined||int(f.upstream,0,g.provinces.length-1))))return false;
  if(g.councilHistory!==undefined&&(g.councilHistory===null||typeof g.councilHistory!=='object'||Array.isArray(g.councilHistory)||!Object.values(g.councilHistory).every(v=>int(v,0,Number.MAX_SAFE_INTEGER))))return false;
  if(g.lostProvince!==undefined&&(!g.lostProvince||!int(g.lostProvince.region,0,g.provinces.length-1)||!int(g.lostProvince.turn,1,Number.MAX_SAFE_INTEGER)||!int(g.lostProvince.enemy,0,g.nations.length-1)))return false;
+ if(g.playstyle!==undefined&&!['quick','deep','story','challenge'].includes(g.playstyle))return false;
+ if(g.aiDifficulty!==undefined&&!['easy','normal','hard','expert'].includes(g.aiDifficulty))return false;
+ if(g.conquestStreaks!==undefined&&(!Array.isArray(g.conquestStreaks)||!g.conquestStreaks.every(v=>int(v,0,Number.MAX_SAFE_INTEGER))))return false;
+ if(g.mandates!==undefined&&(!Array.isArray(g.mandates)||!g.mandates.every(m=>m&&typeof m.id==='string'&&int(m.regionId,0,g.provinces.length-1))))return false;
+ if(g.chronicleLog!==undefined&&(!Array.isArray(g.chronicleLog)||!g.chronicleLog.every(e=>e&&typeof e.text==='string')))return false;
  return g.nations.every(n=>n&&(n.reputation===undefined||int(n.reputation,0,100))&&resources.every(r=>Number.isFinite(n[r]))&&Array.isArray(n.armies)&&Array.isArray(n.tech)&&Array.isArray(n.talents)&&Array.isArray(n.relations)&&!!n.budgets
+ &&(n.leader===undefined||(typeof n.leader==='object'&&n.leader!==null&&typeof n.leader.name==='string'))
  &&(n.giftCooldowns===undefined||(n.giftCooldowns!==null&&typeof n.giftCooldowns==='object'&&!Array.isArray(n.giftCooldowns)&&Object.entries(n.giftCooldowns).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,Number.MAX_SAFE_INTEGER))))
  &&(n.areaTaxes===undefined||n.areaTaxes!==null&&typeof n.areaTaxes==='object'&&!Array.isArray(n.areaTaxes)&&Object.entries(n.areaTaxes).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,3))))
  &&g.provinces.every(p=>p&&Number.isFinite(p.population)&&Number.isFinite(p.food)&&!!p.buildings)
@@ -156,12 +231,130 @@ export function tradeRoute(g:Game,buyer:number,seller:number,via:number[]=[]){
  }return route;
 }
 const costOfStudy=(n:Nation,line:number)=>20+15*n.tech[line];
-function aptitude(t:Talent,role:Role){
+export function aptitude(t:Talent,role:Role){
  const specialty=role==='governor'?'civil':role==='scholar'?'science':'military';
  return t.focus===specialty?t.skill+1:t.skill;
 }
-function rolePower(n:Nation,role:Role,target?:number) {
+export function rolePower(n:Nation,role:Role,target?:number) {
  return n.talents.filter(t=>t.role===role&&(target===undefined||t.target===target)).reduce((sum,t)=>sum+aptitude(t,role),0);
+}
+export function addChronicle(g:Game,kind:ChronicleEntry['kind'],title:string,text:string,regions:number[]=[]){
+ (g.chronicleLog??=[]).push({turn:g.turn,year:1+Math.floor((g.turn-1)/4),season:seasons[(g.turn-1)%4],kind,title,text,regions});
+ if(g.chronicleLog.length>120)g.chronicleLog.splice(0,g.chronicleLog.length-120);
+}
+export function recordSeasonEvent(g:Game,ev:SeasonEvent){
+ (g.seasonEvents??=[]).push(ev);
+}
+export interface CombatPreview{
+ ok:boolean;
+ eta:number;
+ rationPerSeason:number;
+ totalRation:number;
+ localSupply:boolean;
+ verdict:'占优'|'相持'|'劣势'|'己方调防';
+ primaryReason:string;
+ generalNote:string;
+ syncNote:string;
+ route:number[];
+}
+export function previewCombat(g:Game,actor:number,armyId:number,target:number,amount?:number):CombatPreview{
+ const n=g.nations[actor],army=n?.armies.find(v=>v.id===armyId);
+ if(!n||!army||!int(target,0,g.provinces.length-1)||army.region===target){
+  return {ok:false,eta:0,rationPerSeason:0,totalRation:0,localSupply:false,verdict:'相持',primaryReason:'未选定有效目标',generalNote:'',syncNote:'',route:[]};
+ }
+ const send=amount??army.troops;
+ const partial=send<army.troops;
+ const leadGeneral=n.talents.find(t=>t.role==='general'&&t.target===army.id);
+ const generalPower=partial?0:(leadGeneral?aptitude(leadGeneral,'general'):0);
+ const generalNote=leadGeneral?(partial?`主将 ${leadGeneral.name} 留守母队，子队独立出征`:`主将 ${leadGeneral.name} 随军统领`):'无专任主将';
+ const route=march(g,actor,army,target);
+ const stores=armyStores(g,actor,army.region);
+ const virtualArmy:Army={...army,troops:send};
+ const need=Math.max(1,Math.ceil(ration(n,virtualArmy,generalPower)*(stores.local&&n.tech[2]>=4?.8:1)));
+ const eta=Math.max(0,route.length-1);
+ const totalRation=eta*need;
+ if(route.length<2){
+  return {ok:false,eta:0,rationPerSeason:need,totalRation:0,localSupply:stores.local,verdict:'劣势',primaryReason:'道路中断或缺乏通行条约',generalNote,syncNote:'',route};
+ }
+ const r=g.world.regions[target],owner=r.owner;
+ const otherMoving=n.armies.filter(a=>a.id!==army.id&&a.target===target).length;
+ const syncNote=otherMoving?'同季另有己军赴此，按抵达次序逐军交战或合军（不叠加合击倍率）':'';
+ if(owner===actor){
+  return {ok:stores.stock>=need,eta,rationPerSeason:need,totalRation,localSupply:stores.local,verdict:'己方调防',primaryReason:stores.local?'粮道中断，须耗驻地存粮':'己方城池调防补强',generalNote,syncNote,route};
+ }
+ const defense=g.nations[owner],guard=defense.armies.filter(b=>b.region===target&&b.troops>0);
+ const reserve=armyStores(g,owner,target);
+ const attackerPower=fieldStrength(g,actor,{...virtualArmy,defending:false},false,stores.stock,stores.local,generalPower);
+ const terrainMod=n.tech[2]>=5?1:r.terrain==='山地'?1.22:r.terrain==='丘陵'?1.1:1;
+ const fort=g.provinces[target].buildings.fort??0;
+ const guardsPower=guard.reduce((sum,b)=>sum+fieldStrength(g,owner,b,true,reserve.stock,reserve.local),0);
+ const oppBase=(22+fort*12+guardsPower)*terrainMod;
+ const ratio=attackerPower/Math.max(1,oppBase);
+ const verdict=ratio>=1.18?'占优':ratio<=0.85?'劣势':'相持';
+ const reasons:string[]=[];
+ if(stores.local&&stores.stock<need*2)reasons.push('己军断粮缺补');
+ if(fort>0)reasons.push(`${fort}级关城防守`);
+ if(terrainMod>1)reasons.push(`${r.terrain}地利`);
+ if(guard.length)reasons.push(`敌守军${guard.reduce((s,b)=>s+b.troops,0)}人`);
+ if(!reasons.length)reasons.push(verdict==='占优'?'兵力与补给占优':'双方势均');
+ return {ok:stores.stock>=need,eta,rationPerSeason:need,totalRation,localSupply:stores.local,verdict,primaryReason:reasons.slice(0,2).join('、')+'；敌军本季后续调动尚未可知',generalNote,syncNote,route};
+}
+export function previewBuildingImpact(g:Game,actor:number,region:number,building:Building):{summary:string;worth:string}{
+ const n=g.nations[actor],p=g.provinces[region],r=g.world.regions[region];
+ if(!n||!p||!r)return {summary:'',worth:''};
+ const cur=p.buildings[building]??0;
+ if(cur>=3)return {summary:'已达三级上限',worth:'无新增边际收益'};
+ if(building==='warehouse'){
+  const baseCap=135+(n.tech[0]>=4?90:70)*cur+8*n.tech[0]+25*(p.buildings.post??0)+(personality(g,actor)==='守成'?15:0);
+  const nextCap=baseCap+(n.tech[0]>=4?90:70);
+  const bal=provinceFood(g,region).balance;
+  const saved=Math.max(0,Math.min(nextCap,bal)-Math.min(baseCap,Math.max(0,bal)));
+  return {summary:`仓容 ${baseCap} → ${nextCap}，本季预计多留 ${saved} 粮`,worth:saved>0?`本次收成即可多留 ${saved} 粮`:'当前余粮未触及仓容，本季预计多留 0'};
+ }
+ if(building==='school'){
+  const schools=g.world.regions.reduce((s,x)=>s+(x.owner===actor?g.provinces[x.id].buildings.school:0),0);
+  const rCap=schools>=6?'研究贡献已达 6 级上限（新增 +0）':`全境学校研究 ${schools} → ${schools+1} / 6`;
+  const tCap=schools>=4?'育才贡献已达 4 级上限（新增 +0）':`育才 ${schools} → ${schools+1} / 4`;
+  return {summary:`${rCap}；${tCap}`,worth:schools>=6?'本级研究与育才边际收益均为 0':'可加速科技研究或人才学席'};
+ }
+ if(building==='market'){
+  const goldGain=1+n.tech[3]+(personality(g,actor)==='商贸'?1:0);
+  const goodsGain=n.tech[3]>=2?2:1;
+  const payback=Math.ceil(45/Math.max(1,goldGain));
+  return {summary:`每季预计增收 +${goldGain} 金、+${goodsGain} 物资`,worth:`仅金币约 ${payback} 季回本，兼产紧缺物资`};
+ }
+ if(building==='levee'){
+  const down=downstreamRegion(g,region);
+  const downText=down>=0&&g.world.regions[down]?`并护下游${g.world.regions[down].name}`:'护本省河段';
+  const flooding=p.disaster?.kind==='洪水'||g.forecast.some(f=>f.region===region&&f.kind==='洪水');
+  return {summary:`拦截上游洪峰，${downText}`,worth:flooding?'当前或下季有洪汛预警，修堤可即时减灾':'当前晴季无洪，仅备后续防汛（本季减灾 0）'};
+ }
+ if(building==='fort'){
+  const baseDef=cur*12,nextDef=(cur+1)*12;
+  const last=p.lastDefense?`；上次守城${p.lastDefense.won?'守稳':'失守'}（关城抵消 ${p.lastDefense.fortBonus}）`:'';
+  return {summary:`基础城防 ${baseDef} → ${nextDef}，守军系数 +8%/级${last}`,worth:'基础城防与驻军兵员分开计入，无驻军亦可拖延弱敌'};
+ }
+ const safe=Math.ceil(p.population/48)*2+12;
+ const spare=Math.max(0,Math.min((cur+1)*8,Math.floor(p.food-safe)));
+ const needy=r.neighbors.filter(v=>g.world.regions[v].owner===actor&&openEdge(g,region,v)&&g.provinces[v].food<Math.ceil(g.provinces[v].population/48)+6).map(v=>g.world.regions[v].name);
+ return {summary:`+1 金、+25 仓容，邻拨上限 ${(cur+1)*8} 粮`,worth:needy.length&&spare>0?`可向${needy.join('、')}邻拨余粮（当前可拨 ${spare}）`:'本季暂无同时满足余粮与缺粮邻省的调拨（运力上限非实交量）'};
+}
+function refundGovernorMandate(g:Game,actor:number,talentId:number,newRole:Role,newTarget:number){
+ if(!g.mandates?.length)return;
+ const n=g.nations[actor];
+ const t=n.talents.find(v=>v.id===talentId);
+ if(!t)return;
+ for(const m of g.mandates){
+  if(m.status!=='active'||m.kind!=='relief_commission'||m.executorTalentId!==talentId)continue;
+  if(newRole==='governor'&&newTarget===m.regionId)continue;
+  const refunded=m.reservedGrain??0;
+  if(refunded>0){n.grain+=refunded;m.reservedGrain=0;}
+  m.status='revoked';
+  const rName=g.world.regions[m.regionId]?.name??'当地';
+  m.summary=`${t.name}调离${rName}，未用额度 ${refunded} 粮退回国仓，已送达 ${m.delivered} 粮不追回`;
+  brief(g,actor,m.summary+'。');
+  addChronicle(g,'mandate',m.title,m.summary,[m.regionId]);
+ }
 }
 export function march(g:Game,actor:number,army:Army,target:number){
  return path(g,army.region,target,id=>id===target||hasPact(g,actor,g.world.regions[id].owner,['passage','alliance']));
@@ -210,7 +403,14 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   const offer=g.offers.find(v=>v.id===a.offer);
   if(actor!==g.player||!offer||typeof a.accept!=='boolean')return no('提议已失效');
   const result=a.accept?act(g,offer.action,offer.from,apply,true):ok('已婉拒提议');
-  if(apply&&result.ok)g.offers=g.offers.filter(v=>v.id!==a.offer);
+  if(apply&&result.ok){
+   if(!a.accept){
+    const sender=g.nations[offer.from];
+    const key=offer.action.type==='treaty'?'treaty:'+offer.action.kind:'trade:'+offer.action.resource+':'+offer.action.buy;
+    if(sender)(sender.rejectedOffers??={})[key]=g.turn+6;
+   }
+   g.offers=g.offers.filter(v=>v.id!==a.offer);
+  }
   return result;}
  case 'tax':if(!int(a.value,0,3))return no('税率须在零至三级之间');if(apply)n.tax=a.value;return ok('全国税率设为 '+a.value+' 级');
  case 'areaTax':{
@@ -228,7 +428,20 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   const blocked=ids.length-reachable.length;
   if(!reachable.length)return no('国都至受援区的粮道中断，须先恢复通行');
   if(n.grain<reachable.length*30)return no('每个可达区需国粮 30，共需 '+reachable.length*30);
-  if(apply){n.grain-=reachable.length*30;for(const id of reachable){const p=g.provinces[id];p.food+=30;p.morale=Math.min(100,p.morale+4);}}
+  if(apply){
+   n.grain-=reachable.length*30;
+   for(const id of reachable){const p=g.provinces[id];p.food+=30;p.morale=Math.min(100,p.morale+4);}
+   if(g.challengeId==='challenge_pass'&&actor===g.player&&g.challengeMeta){
+    const gate=g.challengeMeta.gate??3,target=g.challengeMeta.target??7;
+    if(reachable.includes(target)){
+     const rPath=supplyRoute(g,actor,capital,target);
+     if(rPath.includes(gate)){
+      g.challengeMeta.passDelivered=(g.challengeMeta.passDelivered??0)+30;
+      g.report.push('国仓赈粮实走：'+rPath.map(i=>g.world.regions[i].name).join(' → ')+'，运抵 30 粮。');
+     }
+    }
+   }
+  }
   return ok('发放国粮 '+reachable.length*30+'，覆盖 '+reachable.length+' 区'+(blocked?'；另有 '+blocked+' 区粮道中断，暂缓发放':''));}
  case 'build':{
   if(!owned(a.region)||!buildings.includes(a.building))return no('请选择本国省区和建筑');
@@ -236,7 +449,9 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   const b=g.provinces[a.region].buildings,cur=b[a.building]??0;if(cur>=3)return no('建筑已达三级');
   const cost=buildingCost(a.building);
   if(n.gold<cost.gold||n.goods<cost.goods)return no('建设需 '+cost.gold+' 金、'+cost.goods+' 物资');
-  if(apply){n.gold-=cost.gold;n.goods-=cost.goods;b[a.building]=cur+1;}return ok('消耗 '+cost.gold+' 金、'+cost.goods+' 物资，建筑升至 '+(cur+1)+' 级');}
+  const impact=previewBuildingImpact(g,actor,a.region,a.building);
+  if(apply){n.gold-=cost.gold;n.goods-=cost.goods;b[a.building]=cur+1;}
+  return ok('消耗 '+cost.gold+' 金、'+cost.goods+' 物资，建筑升至 '+(cur+1)+' 级；'+impact.summary);}
  case 'transfer':{
   if(!owned(a.from)||!owned(a.to)||a.from===a.to||!int(a.amount,1,80))return no('请选择不同的本国起讫省区，调粮数量 1 至 80');
   const route=supplyRoute(g,actor,a.from,a.to);if(!route.length)return no('起讫省区之间粮道受阻，无法调粮');
@@ -244,7 +459,16 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   const post=(src.buildings.post??0)+(g.provinces[a.to].buildings.post??0);
   const fee=n.tech[3]>=5?0:Math.max(0,Math.ceil((route.length-1)/3)-Math.min(1,post));
   if(n.gold<fee)return no('调粮运费需 '+fee+' 金');
-  if(apply){n.gold-=fee;src.food-=a.amount;g.provinces[a.to].food+=a.amount;}
+  if(apply){
+   n.gold-=fee;src.food-=a.amount;g.provinces[a.to].food+=a.amount;
+   if(g.challengeId==='challenge_pass'&&actor===g.player&&g.challengeMeta){
+    const gate=g.challengeMeta.gate??3,target=g.challengeMeta.target??7;
+    if(a.to===target&&route.includes(gate)){
+     g.challengeMeta.passDelivered=(g.challengeMeta.passDelivered??0)+a.amount;
+     g.report.push('粮队实走：'+route.map(i=>g.world.regions[i].name).join(' → ')+'，运抵 '+a.amount+' 粮。');
+    }
+   }
+  }
   return ok('经 '+route.length+' 区调粮 '+a.amount+' 至'+g.world.regions[a.to].name+'，运费 '+fee+' 金（'+route.map(i=>g.world.regions[i].name).join(' → ')+'）');}
  case 'recruit':{
   if(!owned(a.region)||!int(a.amount,1,10000))return no('无效的征募地点或人数');
@@ -269,7 +493,13 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
  case 'move':case 'defend':{
   const army=n.armies.find(v=>v.id===a.army);if(!army)return no('军团不存在');
   if(army.lockedUntil!==undefined&&army.lockedUntil>=g.turn)return no('本季已受命出击，下季方可调整');
-  if(a.type==='defend'){if(apply){army.target=null;army.defending=true;}return ok('就地驻防');}
+  if(a.type==='defend'){
+   if(army.target!==null&&!(army.movedSteps&&army.movedSteps>0)&&army.parentArmy!==undefined){
+    return act(g,{type:'cancelOrder',army:army.id},actor,apply,consent);
+   }
+   if(apply){army.target=null;delete army.against;army.defending=true;delete army.originRegion;delete army.dispatchedTurn;delete army.movedSteps;}
+   return ok(army.movedSteps?'军团在现驻地停军驻防，已行军路程与消耗不退回':'就地驻防');
+  }
   if(!int(a.target,0,g.provinces.length-1)||army.region===a.target)return no('请选择其他地区');
   const owner=g.world.regions[a.target].owner,foreign=owner!==actor;
   if(foreign&&hasPact(g,actor,owner,['truce','peace','alliance','passage','trade']))return no('与目标国有现约，须在外交中明确毁约或宣战');
@@ -280,9 +510,159 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   if(apply){
    if(declare)negotiate(g,{type:'declare',partner:owner},actor,true);
    army.target=a.target;army.against=owner;army.defending=false;
+   army.originRegion=army.region;army.dispatchedTurn=g.turn;army.movedSteps=0;
   }
   return ok('预计 '+(route.length-1)+' 季，军粮约 '+cost+'；'+(stores.local?'本季粮道中断，须取驻地存粮；':'')+
    (declare?'签发即向'+g.world.countries[owner].name+'宣战':foreign?'抵达时遭遇守军':'本国行军')); }
+ case 'dispatch':{
+  const army=n.armies.find(v=>v.id===a.army);
+  if(!army)return no('军团不存在');
+  if(army.lockedUntil!==undefined&&army.lockedUntil>=g.turn)return no('本季已受命出击，下季方可调整');
+  if(army.target!==null)return no('该军团已有待发或行军命令，请先撤销或修改');
+  if(!int(a.amount,1,army.troops))return no('派兵人数须在 1 至 '+army.troops+' 之间');
+  if(!int(a.target,0,g.provinces.length-1)||army.region===a.target)return no('请选择其他目标城池');
+  const owner=g.world.regions[a.target].owner,foreign=owner!==actor;
+  if(foreign&&hasPact(g,actor,owner,['truce','peace','alliance','passage','trade']))return no('与'+g.world.countries[owner].name+'有现存条约，须先在国书明确解约或宣战');
+  const declare=foreign&&!atWar(g,actor,owner);
+  if(declare&&!a.confirmHostile)return no('出兵'+g.world.regions[a.target].name+'将向'+g.world.countries[owner].name+'正式宣战，请确认是否宣战出征');
+  const preview=previewCombat(g,actor,army.id,a.target,a.amount);
+  if(!preview.route.length)return no('通路中断：需相邻目标或通行条约');
+  if(!preview.ok)return no(preview.localSupply?'国都粮道中断，驻地口粮不足以出发':'首季军粮不足（需 '+preview.rationPerSeason+' 粮）');
+  const partial=a.amount<army.troops;
+  if(apply){
+   if(declare)negotiate(g,{type:'declare',partner:owner},actor,true);
+   if(!partial){
+    army.target=a.target;army.against=owner;army.defending=false;
+    army.originRegion=army.region;army.dispatchedTurn=g.turn;army.movedSteps=0;
+   }else{
+    army.troops-=a.amount;
+    n.armies.push({
+     id:n.nextArmy++,region:army.region,troops:a.amount,target:a.target,against:owner,defending:false,
+     originRegion:army.region,parentArmy:army.id,dispatchedTurn:g.turn,movedSteps:0
+    });
+   }
+  }
+  const kindLabel=declare?'宣战出征':foreign?'进攻敌城':'调兵赴援';
+  return ok(`${kindLabel} ${a.amount} 人往${g.world.regions[a.target].name}，预计 ${preview.eta} 季（首季耗粮 ${preview.rationPerSeason}，共约 ${preview.totalRation}）；${preview.generalNote}`);}
+ case 'cancelOrder':{
+  const army=n.armies.find(v=>v.id===a.army);
+  if(!army||army.target===null)return no('该军团没有待发军令');
+  if(army.lockedUntil!==undefined&&army.lockedUntil>=g.turn)return no('本季已受命出击，不可撤销');
+  if((army.movedSteps??0)>0)return no('军团已开始跨季行军，不可撤回源城，请改用「就地驻防」中止后续行程');
+  const troops=army.troops,regionName=g.world.regions[army.region].name;
+  if(apply){
+   if(army.parentArmy!==undefined){
+    const mother=n.armies.find(v=>v.id===army.parentArmy&&v.region===army.region&&v.target===null)||
+     n.armies.find(v=>v.id!==army.id&&v.region===army.region&&v.target===null);
+    if(mother){
+     mother.troops+=army.troops;
+     n.armies=n.armies.filter(v=>v.id!==army.id);
+    }else{
+     army.target=null;delete army.against;army.defending=true;
+     delete army.originRegion;delete army.parentArmy;delete army.dispatchedTurn;delete army.movedSteps;
+    }
+   }else{
+    army.target=null;delete army.against;army.defending=true;
+    delete army.originRegion;delete army.dispatchedTurn;delete army.movedSteps;
+   }
+  }
+  return ok(`已撤回${regionName}待发令，释放 ${troops} 人可派兵力`);}
+ case 'modifyOrder':{
+  const army=n.armies.find(v=>v.id===a.army);
+  if(!army||army.target===null)return no('没有可修改的待发军令');
+  if(army.lockedUntil!==undefined&&army.lockedUntil>=g.turn)return no('本季已受命出击，不可修改');
+  if((army.movedSteps??0)>0)return no('已跨季推进的军团不可按待发令重算，请先就地驻防再重新出令');
+  const trial:Game=JSON.parse(JSON.stringify(g));
+  const tn=trial.nations[actor];
+  const ta=tn.armies.find(v=>v.id===a.army)!;
+  let targetArmyId=a.army;
+  if(ta.parentArmy!==undefined){
+   const mother=tn.armies.find(v=>v.id===ta.parentArmy&&v.region===ta.region&&v.target===null)||
+    tn.armies.find(v=>v.id!==ta.id&&v.region===ta.region&&v.target===null);
+   if(mother)targetArmyId=mother.id;
+  }
+  const cRes=act(trial,{type:'cancelOrder',army:a.army},actor,true);
+  if(!cRes.ok)return cRes;
+  const dRes=act(trial,{type:'dispatch',army:targetArmyId,target:a.target,amount:a.amount,confirmHostile:a.confirmHostile},actor,true);
+  if(!dRes.ok)return dRes;
+  if(apply){
+   g.nations=trial.nations;g.wars=trial.wars;g.treaties=trial.treaties;g.offers=trial.offers;g.report=trial.report;
+  }
+  return ok('已更新待发军令：'+dRes.message);}
+ case 'taxRemission':{
+  if(!owned(a.region))return no('请选择本国省区');
+  const seasonsCount=a.seasons??4;
+  if(!int(seasonsCount,1,8))return no('缓征期限须在 1 至 8 季之间');
+  const p=g.provinces[a.region],r=g.world.regions[a.region];
+  if((g.mandates??[]).some(m=>m.status==='active'&&m.kind==='tax_remission'&&m.regionId===a.region))return no(r.name+'已在灾区缓征期内');
+  const currentTax=effectiveTax(g,a.region);
+  const previewBefore=inlandRevenue(g,actor,p.population,p.morale,currentTax,p.buildings.market,n,rolePower(n,'governor',a.region),p.buildings.post??0);
+  const previewZero=inlandRevenue(g,actor,p.population,p.morale,0,p.buildings.market,n,rolePower(n,'governor',a.region),p.buildings.post??0);
+  const lossPerSeason=Math.max(0,previewBefore-previewZero);
+  if(apply){
+   const savedTax=p.tax;
+   p.tax=0;
+   (g.mandates??=[]).push({
+    id:`remit-${a.region}-${g.turn}`,kind:'tax_remission',title:`${r.name}灾区缓征`,
+    regionId:a.region,quota:seasonsCount,delivered:0,startTurn:g.turn,expiresTurn:g.turn+seasonsCount-1,
+    status:'active',savedTax,actualRemittedGold:0,summary:`免征 ${seasonsCount} 季，到期恢复原税制`
+   });
+   addChronicle(g,'policy',`${r.name}缓征`,
+    `诏准${r.name}缓征赋税 ${seasonsCount} 季，预计每季减收约 ${lossPerSeason} 金，期满自动恢复原税例。`,[a.region]);
+  }
+  return ok(`${r.name}试行缓征 ${seasonsCount} 季，预计本季减收 ${lossPerSeason} 金，期满自动恢复原税例`);}
+ case 'frontierRetention':{
+  if(!owned(a.region))return no('请选择本国边区');
+  const p=g.provinces[a.region],r=g.world.regions[a.region];
+  if(a.grant){
+   if(p.retainedTax)return no(r.name+'已准边臣留税');
+   if(apply){
+    p.retainedTax=true;
+    (g.mandates??=[]).push({
+     id:`frontier-${a.region}-${g.turn}`,kind:'frontier_retention',title:`${r.name}边臣留税`,
+     regionId:a.region,quota:12,delivered:0,startTurn:g.turn,expiresTurn:g.turn+11,
+     status:'active',summary:'留本地半数税入供边防军需，不含中央军私属权'
+    });
+    addChronicle(g,'frontier',`${r.name}边臣留税`,`准许${r.name}截留半数地方税入自养边防守备。`,[a.region]);
+   }
+   return ok(`准${r.name}边臣留半税养守军（国库实收减半，边城守备获本地粮金补贴）`);
+  }else{
+   if(!p.retainedTax)return no(r.name+'当前未行留税');
+   if(apply){
+    p.retainedTax=false;
+    for(const m of g.mandates??[])if(m.status==='active'&&m.kind==='frontier_retention'&&m.regionId===a.region){m.status='revoked';m.summary='中央已收回留税授权，恢复全额统筹';}
+    addChronicle(g,'frontier',`${r.name}收回税权`,`收回${r.name}边臣留税权，恢复中央全额征调。`,[a.region]);
+   }
+   return ok(`已收回${r.name}留税授权，恢复中央全额征税与调度`);
+  }}
+ case 'upgradeCity':{
+  if(!owned(a.region))return no('请选择本国省区');
+  const p=g.provinces[a.region],r=g.world.regions[a.region];
+  if((p.cityTier??0)>=1)return no(r.name+'已建为府城');
+  if(p.cityUpgrade)return no(r.name+'正在营造府署，余 '+p.cityUpgrade.remaining+' 季完工');
+  const builtKinds=Object.values(p.buildings).filter(v=>v>0).length;
+  const builtLevels=Object.values(p.buildings).reduce((s,v)=>s+v,0);
+  if(builtKinds<2||builtLevels<3)return no('升府须已建至少两类工程且总级数 ≥ 3');
+  if(p.morale<62)return no('升府须本地民心 ≥ 62（当前 '+p.morale+'）');
+  if(n.gold<80||n.goods<35)return no('升设府署需 80 金、35 物资');
+  if(apply){
+   n.gold-=80;n.goods-=35;p.cityUpgrade={remaining:2};
+   addChronicle(g,'building',`${r.name}请升府城`,`${r.name}兴建府署，工期 2 季。`,[a.region]);
+  }
+  return ok(`核准${r.name}升为府城（耗 80 金、35 物资，工期 2 季）`);}
+ case 'setDifficulty':{
+  if(actor!==g.player||!['easy','normal','hard','expert'].includes(a.difficulty))return no('无效难度');
+  if(a.nation==='clearAll'){
+   if(apply)for(const nat of g.nations)if(nat.leader)delete nat.leader.difficulty;
+   return ok('已清除全部国别难度覆盖，各国沿用全局设定');
+  }
+  if(a.nation!==undefined){
+   if(!int(a.nation,0,g.nations.length-1)||a.nation===g.player)return no('无效目标国家');
+   if(apply){ensureLeaders(g);g.nations[a.nation].leader!.difficulty=a.difficulty;}
+   return ok(g.world.countries[a.nation].name+'难度设为 '+difficultyNames[a.difficulty]+'（下一规划轮生效）');
+  }
+  if(apply)g.aiDifficulty=a.difficulty;
+  return ok('全体对手强度设为 '+difficultyNames[a.difficulty]+'（下一规划轮生效）');}
  case 'declare':case 'breakPact':case 'treaty':case 'gift':{
   const result=negotiate(g,a,actor,apply,consent);
   if(apply&&result.ok&&a.type!=='gift')for(const trade of g.trades)refreshTradeRoute(g,trade);
@@ -345,7 +725,10 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
    const unit=n.armies.find(v=>v.id===target)!,base=standingRation(unit,n);
    effect='任军团 '+(unit.id+1)+' 将领，驻防每季 '+base+' 粮，行军每季总需 '+(base+ration(n,unit))+' → '+(base+ration(n,unit,power))+' 粮（按当前兵力）';
   }else effect=a.role==='idle'?'卸任':'任地方官，辖区产粮增加 '+power*5+'%，地方税入增加 '+power+' 金（须征税），有粮时民心每季额外 +1，灾损人口减免 '+power*10+'%';
-  if(apply){t.role=a.role;t.target=target;}
+  if(apply){
+   refundGovernorMandate(g,actor,t.id,a.role,target);
+   t.role=a.role;t.target=target;
+  }
   return ok(t.name+effect);}
  case 'modifier':if(actor!==g.player||typeof a.enabled!=='boolean')return no('修改器仅对玩家开放');if(apply){g.modifier=a.enabled;if(a.enabled)g.modified=true;}return ok(a.enabled?'资源修改器已开启':'资源修改器已关闭');
  case 'edit':if(actor!==g.player||!g.modifier||!resources.includes(a.resource)||!int(a.value,0,999999999))return no('请开启修改器并输入范围内的非负整数');
@@ -355,6 +738,8 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
 export function previewOrder(g:Game,a:Action,actor=g.player){return act(g,a,actor,false);}
 export function order(g:Game,a:Action,actor=g.player){
  if(actor!==g.player&&(a.type==='treaty'||a.type==='trade')&&a.partner===g.player){
+  const key=a.type==='treaty'?'treaty:'+a.kind:'trade:'+a.resource+':'+a.buy;
+  if((g.nations[actor]?.rejectedOffers?.[key]??0)>g.turn)return no('近期已婉拒同类提议，暂不重复遣使');
   const preview=act(g,a,actor,false);if(!preview.ok)return preview;
   if(g.offers.some(o=>o.from===actor))return no('等待使节答复');
   const term=a.type==='treaty'&&a.kind==='peace'?(a.indemnity?'，支付赔款 '+a.indemnity+' 金':'')+(a.cede!==undefined?'，割让'+g.world.regions[a.cede].name:''):'';
@@ -526,12 +911,20 @@ function settleTrade(g:Game,t:Trade){
  let alliedGrain=0;
  refreshTradeRoute(g,t);
  if(t.blocked!==null){
-  if(t.buyer===g.player||t.seller===g.player)g.report.push('商路中断于'+g.world.regions[t.blocked].name+'，本季未交割。');
+  if(t.buyer===g.player||t.seller===g.player){
+   g.report.push('商路中断于'+g.world.regions[t.blocked].name+'，本季未交割。');
+   recordSeasonEvent(g,{kind:'diplomacy',major:false,title:'商路阻断',summary:'商路中断于'+g.world.regions[t.blocked].name+'，本季未交割。',region:t.blocked});
+  }
  }else{
   const buyer=g.nations[t.buyer],seller=g.nations[t.seller],unit=tradeUnitPrice(g,t.buyer,t.seller,t.resource),price=t.amount*unit,freight=tradeFreight(g,t.buyer,t.route);
   if(buyer.gold>=price+freight&&seller[t.resource]>=t.amount){
    buyer.gold-=price+freight;seller.gold+=price;seller[t.resource]-=t.amount;buyer[t.resource]+=t.amount;
    recordStoryTrade(g,t);
+   if(g.challengeId==='challenge_trade'&&t.buyer===g.player&&t.resource==='grain'){
+    const meta=(g.challengeMeta??={});
+    meta.tradeGrain=(meta.tradeGrain??0)+t.amount;
+    if(meta.lastTradeTurn!==g.turn){meta.lastTradeTurn=g.turn;meta.tradeSeasons=(meta.tradeSeasons??0)+1;}
+   }
    const s=g.story;
    if(s&&!s.ended){
     if(s.id==='changping'&&g.player===t.buyer&&s.partner===t.seller&&t.resource==='grain')alliedGrain=t.amount;
@@ -540,15 +933,15 @@ function settleTrade(g:Game,t:Trade){
   }else if(t.buyer===g.player||t.seller===g.player)g.report.push('商队未成交：买方货款或卖方库存不足。');
  }t.remaining--;return alliedGrain;
 }
-export function fieldStrength(g:Game,id:number,a:Army,defending:boolean,stock:number,isolated:boolean){
- const n=g.nations[id],need=marchRation(n,a,isolated);
+export function fieldStrength(g:Game,id:number,a:Army,defending:boolean,stock:number,isolated:boolean,generalPower?:number){
+ const n=g.nations[id],gPow=generalPower??rolePower(n,'general',a.id),need=Math.max(1,Math.ceil(ration(n,a,gPow)*(isolated&&n.tech[2]>=4?.8:1)));
  const supply=(isolated ? .85 : 1)*(.48+.52*Math.min(1,stock/(2*need)));
  const territorial=defending&&a.defending&&g.world.regions[a.region].owner===id;
  const fort=territorial?(g.provinces[a.region].buildings.fort??0):0;
  const funded=g.nations[id].gold>=budgetCost(g,id);
  const gear=a.troops>0&&n.goods>=Math.ceil(a.troops/60)?.05:0;
  const trait=personality(g,id)==='扩张'?.03:0;
- const drill=1+.05*(n.tech[2]+rolePower(n,'general',a.id))+(funded ? .025*n.budgets.army : 0)+gear+trait;
+ const drill=1+.05*(n.tech[2]+gPow)+(funded ? .025*n.budgets.army : 0)+gear+trait;
  return a.troops*drill*supply*(territorial?1.15+(n.tech[2]>=3?.10:0)+fort*.08:1);
 }
 export function evacuateStrandedArmies(g:Game,a?:number,b?:number){
@@ -589,14 +982,26 @@ function armies(g:Game,id:number){
   if(a.troops<=0||a.target===null)continue;
   const target=a.target,owner=g.world.regions[target].owner;
   if(owner!==id&&((a.against!==undefined&&a.against!==owner)||hasPact(g,id,owner,['truce','peace','alliance','passage','trade']))){
-   a.target=null;a.defending=true;brief(g,id,'目标易主或新约限制交战，军团驻留。');continue;
+   a.target=null;delete a.against;a.defending=true;delete a.originRegion;delete a.dispatchedTurn;delete a.movedSteps;
+   brief(g,id,'目标易主或新约限制交战，军团驻留。');continue;
   }
   const route=march(g,id,a,target),stores=armyStores(g,id,a.region),need=marchRation(n,a,stores.local);
   if(route.length<2||stores.stock<need){brief(g,id,'军团驻留：'+(route.length<2?'行军通路中断。':stores.local?'国都粮道中断，驻地缺粮。':'国库军粮不足。'));continue;}
+  const next=route[1],r=g.world.regions[next],prev=r.owner;
+  if(next!==target&&prev!==id&&!hasPact(g,id,prev,['passage','alliance'])){
+   a.target=null;delete a.against;a.defending=true;delete a.originRegion;delete a.dispatchedTurn;delete a.movedSteps;
+   brief(g,id,'过境通路失效，军团驻留。');continue;
+  }
   stores.draw(need);
   if(stores.local)brief(g,id,g.world.regions[a.region].name+'与国都粮道中断，本季从驻地粮仓取军粮 '+need+'。');
-  const next=route[1],r=g.world.regions[next],prev=r.owner;
-  if(next!==target||id===prev){a.region=next;if(next===target){a.target=null;a.defending=true;}continue;}
+  if(next!==target||id===prev){
+   a.region=next;a.movedSteps=(a.movedSteps??0)+1;
+   if(next===target){
+    a.target=null;delete a.against;a.defending=true;delete a.originRegion;delete a.dispatchedTurn;delete a.movedSteps;
+    if(id===g.player)recordSeasonEvent(g,{kind:'move',major:false,title:`进驻${r.name}`,summary:`第 ${a.id+1} 军抵达${r.name}。`,region:next});
+   }
+   continue;
+  }
   const defense=g.nations[prev],guard=defense.armies.filter(b=>b.region===next&&b.troops>0);
   // Legacy saves can contain an attack issued before wars became explicit.
   if(!atWar(g,id,prev))negotiate(g,{type:'declare',partner:prev},id,true);
@@ -608,19 +1013,30 @@ function armies(g:Game,id:number){
   const opposition=(22+fort*12+guards)*terrain*(.9+random(g)*.2);
   const won=power>=opposition,lossRate=n.tech[2]>=2?.92:1,guardLoss=defense.tech[2]>=2?.92:1;
   const losses=Math.min(a.troops,Math.max(1,Math.ceil((won?.22:.48)*opposition*lossRate)));
-  a.troops-=losses;a.target=null;a.defending=true;
+  a.troops-=losses;a.target=null;delete a.against;a.defending=true;delete a.originRegion;delete a.dispatchedTurn;delete a.movedSteps;
   n.goods=Math.max(0,n.goods-Math.min(n.goods,Math.ceil(losses/6)));
   defense.goods=Math.max(0,defense.goods-Math.min(defense.goods,Math.ceil(guards/25)));
+  g.provinces[next].lastDefense={turn:g.turn,attacker:id,won:!won,fortBonus:fort*12,losses:won?Math.floor(guard.reduce((s,b)=>s+b.troops,0)*.44*guardLoss):Math.ceil(power*.18*guardLoss)};
   if(won){
-   a.region=next;r.owner=id;g.provinces[next].tax=-1;
+   a.region=next;r.owner=id;g.provinces[next].tax=-1;g.provinces[next].retainedTax=false;
+   delete g.provinces[next].cityUpgrade;
+   for(const m of g.mandates??[])if(m.status==='active'&&m.regionId===next&&(m.kind==='tax_remission'||m.kind==='frontier_retention')){m.status='expired';m.summary='城池易主，旧令中止';}
    if(prev===g.player)g.lostProvince={region:next,turn:g.turn,enemy:id};
    const retreat=r.neighbors.find(v=>g.world.regions[v].owner===prev&&openEdge(g,next,v))??r.neighbors.find(v=>g.world.regions[v].owner===prev);
-   for(const b of guard){b.troops=retreat===undefined?0:Math.floor(b.troops*(1-.44*guardLoss));if(retreat!==undefined)b.region=retreat;b.target=null;b.defending=true;}
+   for(const b of guard){b.troops=retreat===undefined?0:Math.floor(b.troops*(1-.44*guardLoss));if(retreat!==undefined)b.region=retreat;b.target=null;delete b.against;b.defending=true;delete b.originRegion;delete b.dispatchedTurn;delete b.movedSteps;}
    for(const t of defense.talents)if(t.role==='governor'&&t.target===next){t.role='idle';t.target=-1;}
    if(seat(g,prev)<0)retireState(g,prev);
-  }else for(const b of guard)b.troops=Math.max(0,b.troops-Math.ceil(power*.18*guardLoss/guard.length));
+  }else{
+   for(const b of guard)b.troops=Math.max(0,b.troops-Math.ceil(power*.18*guardLoss/guard.length));
+   if(g.challengeId==='challenge_hold'&&prev===g.player&&next===g.challengeMeta?.gate)g.challengeMeta.mainAttackRepelled=1;
+  }
   n.relations[prev]=defense.relations[id]=Math.max(0,n.relations[prev]-15);
-  if(id===g.player||prev===g.player)g.report.push(r.name+'之战：'+g.world.countries[id].name+(won?'取得控制，守军退却':'进攻受挫，退回原地')+'，攻方损失 '+losses+' 人，军粮消耗 '+need+'。');
+  if(id===g.player||prev===g.player){
+   const msg=r.name+'之战：'+g.world.countries[id].name+(won?'取得控制，守军退却':'进攻受挫，退回原地')+'，攻方损失 '+losses+' 人，军粮消耗 '+need+'。';
+   g.report.push(msg);
+   const factors=[fort?`${fort}级关城 +${fort*12}`:'',terrain>1?`${r.terrain}地形 ×${terrain}`:'',stores.local?'断道取本地粮':''].filter(Boolean);
+   recordSeasonEvent(g,{kind:won?'capture':'battle',major:true,title:`${r.name}之战`,summary:msg,region:next,factors});
+  }
  }
 }
 export function effectiveTax(g:Game,region:number){
@@ -657,10 +1073,18 @@ function projectProvince(g:Game,id:number,region:number,funded:boolean,reserve:n
  const stock=food.balance+aid,short=stock<0;
  const damaged=Math.ceil(intensity*(1-.1*governor)*p.population*.006);
  const population=limit(p.population+(short?Math.floor(stock*.7):p.morale>40?Math.ceil(p.population*.0009):0)-damaged,80,12000);
- const morale=limit(p.morale+(short?-6:(tax>=3?-2:tax===0?2:1)+Number(governor>0)),0,100);
+ const hasGarrison=p.retainedTax&&n.armies.some(a=>a.region===region&&a.troops>0);
+ const morale=limit(p.morale+(short?-6:(tax>=3?-2:tax===0?2:1)+Number(governor>0)+Number(!!hasGarrison)),0,100);
  const post=p.buildings.post??0,traitCap=personality(g,id)==='守成'?15:0;
- const capacity=135+(n.tech[0]>=4?90:70)*p.buildings.warehouse+8*n.tech[0]+25*post+traitCap;
- return {population,morale,food:limit(stock,0,capacity),aid,short,tax:inlandRevenue(g,id,population,morale,tax,p.buildings.market,n,governor,post),levy:food.foodTax};
+ const step=n.tech[0]>=4?90:70;
+ const capacity=135+step*p.buildings.warehouse+8*n.tech[0]+25*post+traitCap;
+ const prevWhCap=p.buildings.warehouse>0?capacity-step:capacity;
+ const rawTax=inlandRevenue(g,id,population,morale,tax,p.buildings.market,n,governor,post);
+ const centralTax=p.retainedTax?Math.floor(rawTax*0.5):rawTax;
+ const retainedFood=p.retainedTax&&rawTax>centralTax?Math.min(6,Math.ceil((rawTax-centralTax)/2)):0;
+ const finalFood=limit(stock+retainedFood,0,capacity);
+ const warehouseSaved=p.buildings.warehouse>0?Math.max(0,finalFood-limit(stock+retainedFood,0,prevWhCap)):0;
+ return {population,morale,food:finalFood,aid,short,tax:centralTax,rawTax,levy:food.foodTax,warehouseSaved};
 }
 // Hold borders, weather and deployments at their current values for the displayed estimate.
 export function fiscalOutlook(g:Game,id=g.player){
@@ -702,7 +1126,21 @@ function economy(g:Game,id:number,ids:number[]){
   p.food=projected.food;p.morale=projected.morale;p.population=projected.population;
   n.grain-=projected.aid;aid+=projected.aid;shortage+=Number(projected.short);
   totalTax+=projected.tax;levy+=projected.levy;
-  n.goods+=1+p.buildings.market*(n.tech[3]>=2?2:1);schools+=p.buildings.school;
+  const marketGoods=p.buildings.market*(n.tech[3]>=2?2:1);
+  n.goods+=1+marketGoods;schools+=p.buildings.school;
+  if(id===g.player){
+   const prevLog=p.buildingLog?.turn===g.turn?p.buildingLog:undefined;
+   const marketGold=p.buildings.market*(1+n.tech[3])+(personality(g,id)==='商贸'?p.buildings.market:0);
+   p.buildingLog={turn:g.turn,warehouseSaved:projected.warehouseSaved,marketGold,marketGoods,...(prevLog?.leveeBlocked?{leveeBlocked:true}:{})};
+   if(p.cityUpgrade){
+    if(--p.cityUpgrade.remaining<=0){
+     p.cityTier=1;delete p.cityUpgrade;
+     const rName=g.world.regions[region].name;
+     brief(g,id,`${rName}府署落成，晋升府城。`);
+     addChronicle(g,'building',`${rName}晋升府城`,`${rName}营建完竣，设府署以统辖大区。`,[region]);
+    }
+   }
+  }
  }
  for(const region of ids){
   const p=g.provinces[region],post=p.buildings.post??0;
@@ -710,16 +1148,72 @@ function economy(g:Game,id:number,ids:number[]){
   const safe=Math.ceil(p.population/48)*2+12;
   let spare=Math.min(post*8,Math.floor(p.food-safe));
   if(spare<=0)continue;
+  let postSent=0;const postTargets:string[]=[];
   for(const adj of g.world.regions[region].neighbors){
    if(g.world.regions[adj].owner!==id||!openEdge(g,region,adj))continue;
    const target=g.provinces[adj],need=Math.ceil(target.population/48)+6-target.food;
    if(need<=0)continue;
    const sent=Math.min(spare,Math.ceil(need));
-   p.food-=sent;target.food+=sent;spare-=sent;
+   p.food-=sent;target.food+=sent;spare-=sent;postSent+=sent;postTargets.push(`${g.world.regions[adj].name}+${sent}`);
    if(spare<=0)break;
   }
+  if(id===g.player&&postSent>0&&p.buildingLog){p.buildingLog.postSent=postSent;p.buildingLog.postTargets=postTargets;}
  }
  n.gold+=totalTax;n.grain+=levy;
+ if(id===g.player&&g.mandates?.length){
+  for(const m of g.mandates){
+   if(m.status!=='active')continue;
+   const r=g.world.regions[m.regionId],p=g.provinces[m.regionId];
+   if(!r||r.owner!==id){
+    if(m.kind==='relief_commission'&&(m.reservedGrain??0)>0){n.grain+=m.reservedGrain!;m.reservedGrain=0;}
+    m.status='expired';m.summary=`${r?.name??'该地'}已易主，旧令自然中止`;continue;
+   }
+   if(m.kind==='relief_commission'){
+    const exec=n.talents.find(t=>t.id===m.executorTalentId&&t.role==='governor'&&t.target===m.regionId);
+    const open=supplyRoute(g,id,seat(g,id),m.regionId).length>0;
+    if(!open){
+     m.summary=`${r.name}粮道受阻，本季未送达（已送 ${m.delivered}，尚留额度 ${m.reservedGrain??0}）`;
+     brief(g,id,`在办赈务：${m.summary}。`);
+    }else if((m.reservedGrain??0)>0){
+     const power=exec?aptitude(exec,'governor'):2;
+     const batch=power>=4?m.reservedGrain!:(power===3?Math.ceil(m.quota*0.75):Math.ceil(m.quota*0.5));
+     const sent=Math.min(m.reservedGrain!,Math.max(1,batch));
+     p.food+=sent;m.reservedGrain!-=sent;m.delivered+=sent;
+     const extraMorale=power>=4?2:power===3?1:0;
+     if(extraMorale)p.morale=limit(p.morale+extraMorale,0,100);
+     const who=exec?exec.name:'地方有司';
+     m.summary=`${who}向${r.name}送达赈粮 ${sent}（累计 ${m.delivered}/${m.quota}）`;
+     brief(g,id,`${r.name}收到赈粮 ${sent}（由${who}经办）。`);
+     if(m.reservedGrain!<=0){
+      m.status='completed';
+      addChronicle(g,'mandate',m.title,`${who}奉诏赈济${r.name}，实送达 ${m.delivered} 粮，如数完结。`,[m.regionId]);
+     }
+    }
+    if(m.status==='active'&&g.turn>=m.expiresTurn){
+     const left=m.reservedGrain??0;
+     if(left>0){n.grain+=left;m.reservedGrain=0;}
+     m.status=m.delivered>=m.quota?'completed':'expired';
+     const note=`${r.name}赈务到期，实送达 ${m.delivered} 粮${left?`，未用 ${left} 粮退回国仓`:''}`;
+     m.summary=note;addChronicle(g,'mandate',m.title,note,[m.regionId]);
+    }
+   }else if(m.kind==='tax_remission'){
+    if(p.tax!==0){m.status='revoked';m.summary=`${r.name}税级已另行调整，缓征中止`;continue;}
+    const baseTax=m.savedTax!==undefined&&m.savedTax>=0?m.savedTax:(n.areaTaxes?.[r.macro]??n.tax);
+    const gov=rolePower(n,'governor',m.regionId),post=p.buildings.post??0;
+    const hypothetical=inlandRevenue(g,id,p.population,p.morale,baseTax,p.buildings.market,n,gov,post);
+    const zeroTax=inlandRevenue(g,id,p.population,p.morale,0,p.buildings.market,n,gov,post);
+    m.actualRemittedGold=(m.actualRemittedGold??0)+Math.max(0,hypothetical-zeroTax);
+    m.delivered++;
+    m.summary=`${r.name}缓征第 ${m.delivered}/${m.quota} 季，累计实免赋税 ${m.actualRemittedGold} 金`;
+    if(g.turn>=m.expiresTurn){
+     p.tax=m.savedTax??-1;m.status='completed';
+     const note=`${r.name}四年期缓征届满恢复原税例，累计实免 ${m.actualRemittedGold} 金`;
+     m.summary=note;brief(g,id,note+'。');
+     addChronicle(g,'policy',m.title,note,[m.regionId]);
+    }
+   }
+  }
+ }
  let upkeep=0,localSupply=0;
  const activeWar=(g.wars??[]).some(w=>w.a===id||w.b===id);
  for(const army of n.armies){
@@ -745,6 +1239,12 @@ function economy(g:Game,id:number,ids:number[]){
  if(id===g.player){
   g.report.push('国库税入 '+totalTax+' 金，预算支出 '+spent+' 金'+(funded?'':'（经费不足，预算暂停，未扣款）')+'，征收 '+levy+' 粮，常备军粮耗 '+upkeep+(localSupply?'（其中驻地筹粮 '+localSupply+'）':'')+(aid?'，常平仓调拨 '+aid+' 粮':'')+'。');
   if(shortage)g.report.push(shortage+' 区口粮不足，民心与人口下降。');
+  if(g.turn%4===0&&g.playstyle==='deep'){
+   const activeNotes=(g.mandates??[]).filter(m=>m.status==='active'||m.expiresTurn>=g.turn-3).slice(-2).map(m=>m.summary||m.title);
+   const whNote=ids.map(rid=>({rid,saved:g.provinces[rid].buildingLog?.warehouseSaved??0})).filter(x=>x.saved>0).sort((a,b)=>b.saved-a.saved)[0];
+   const parts=[...activeNotes,whNote?`${g.world.regions[whNote.rid].name}仓廪多留余粮 ${whNote.saved}`:'',shortage?`${shortage}区冬储吃紧`:'冬储尚稳'].filter(Boolean);
+   addChronicle(g,'winter',`第${1+Math.floor((g.turn-1)/4)}年冬纪`,parts.join('；')+'。',whNote?[whNote.rid]:[]);
+  }
  }
 }
 const oldRiverFlows=new WeakMap<World,Int16Array>();
@@ -765,7 +1265,10 @@ function weather(g:Game){
  const flooding=new Set<number>();
  for(const f of g.forecast){
   const r=g.world.regions[f.region],p=g.provinces[f.region],water=g.nations[r.owner].tech[1];
-  if(f.upstream!==undefined&&p.buildings.levee>0){brief(g,r.owner,r.name+'堤防拦住上游洪峰。');continue;}
+  if(f.upstream!==undefined&&p.buildings.levee>0){
+   p.buildingLog={...(p.buildingLog??{}),turn:g.turn,leveeBlocked:true};
+   brief(g,r.owner,r.name+'堤防拦住上游洪峰。');continue;
+  }
   const duration=f.kind==='洪水'&&water>=4?1:2;
   p.disaster={kind:f.kind,remaining:duration};
   if(f.kind==='洪水')flooding.add(f.region);
@@ -810,31 +1313,55 @@ function victoryMeter(g:Game):Objective[]{
  }return [];
 }
 export function objectives(g:Game):Objective[]{
+ if(g.challengeId)return challengeObjectives(g);
  if(g.story)return storyObjectives(g);
  if(g.mode==='score')return [{text:'限时国力评比',current:g.turn-1,target:200,regions:[]}];
  if(g.mode==='sandbox')return [];
- return [...victoryMeter(g),{text:'连续达标季度',current:g.streak,target:8,regions:[]}];
+ const targetStreak=g.playstyle==='quick'&&g.mode==='unity'?2:8;
+ const curStreak=g.playstyle==='quick'&&g.mode==='unity'?(g.conquestStreaks?.[g.player]??g.streak):g.streak;
+ return [...victoryMeter(g),{text:'连续达标季度',current:curStreak,target:targetStreak,regions:[]}];
 }
 function evaluate(g:Game,alliedGrain:number){
- if(!g.story&&!g.victory&&seat(g,g.player)<0)retireState(g,g.player);
+ if(!g.story&&!g.challengeId&&!g.victory&&seat(g,g.player)<0)retireState(g,g.player);
+ if(g.challengeId&&!g.victory)advanceChallenge(g);
  if(g.story&&!g.story.ended)advanceStory(g,alliedGrain);
- if(g.victory||g.story)return;
+ if(g.victory||g.story||g.challengeId)return;
  if(g.mode==='score'&&g.turn>=200){
   const scores=g.nations.map((n,id)=>g.world.regions.reduce((s,r)=>s+(r.owner===id?g.provinces[r.id].population:0),0)+n.gold+n.grain+n.goods+n.tech.reduce((s,t)=>s+150*t,0));
   const rank=1+scores.filter(v=>v>scores[g.player]).length;g.victory='两百季国力评比：本国第 '+rank+' 名。';g.report.push(g.victory);
+ }else if(g.playstyle==='quick'&&g.mode==='unity'){
+  const threshold=Math.ceil(g.world.regions.length*.6);
+  const counts=new Int32Array(g.nations.length);
+  for(const r of g.world.regions)if(r.owner>=0&&r.owner<counts.length)counts[r.owner]++;
+  const streaks=g.conquestStreaks??g.nations.map(()=>0);
+  for(let id=0;id<g.nations.length;id++){
+   streaks[id]=counts[id]>=threshold?streaks[id]+1:0;
+  }
+  g.conquestStreaks=streaks;
+  g.streak=streaks[g.player]??0;
+  const winner=streaks.findIndex((s,id)=>s>=2&&seat(g,id)>=0);
+  if(winner>=0){
+   g.victory=winner===g.player
+    ?'疆域胜利：连续两季实控六成可占领地区'
+    :`${g.world.countries[winner].name}率先连续两季实控六成地区，霸业已成（可继续沙盒推演）`;
+   g.report.push(g.victory+'。');
+  }
  }else if(g.mode==='unity'||g.mode==='trade'){
   g.streak=victoryMeter(g).every(x=>x.current>=x.target)?g.streak+1:0;
   if(g.streak>=8){g.victory=g.mode==='unity'?'统一胜利':'商贸胜利';g.report.push(g.victory+'，可以继续经营。');}
  }
 }
 export function recoverLegacyState(g:Game){
+ ensureLeaders(g);
+ g.playstyle??=(g.story?'story':g.challengeId?'challenge':'deep');
+ g.aiDifficulty??='normal';
  evacuateStrandedArmies(g);
- if(!g.story&&!g.victory&&seat(g,g.player)<0)retireState(g,g.player);
+ if(!g.story&&!g.challengeId&&!g.victory&&seat(g,g.player)<0)retireState(g,g.player);
 }
 export function endTurn(g:Game){
- g.report=[];g.offers=g.offers.filter(o=>o.expires>=g.turn);recoverLegacyState(g);
+ g.report=[];g.seasonEvents=[];g.offers=g.offers.filter(o=>o.expires>=g.turn);recoverLegacyState(g);
  let lands=groupLand(g);weather(g);
- for(let id=0;id<g.nations.length;id++)if(id!==g.player){planFront(g,id);ai(g,id,lands[id]);}
+ for(let id=0;id<g.nations.length;id++)if(id!==g.player){planDiplomacy(g,id);planFront(g,id);ai(g,id,lands[id]);}
  let alliedGrain=0;
  for(const t of g.trades)alliedGrain+=settleTrade(g,t);
  g.trades=g.trades.filter(t=>t.remaining>0);

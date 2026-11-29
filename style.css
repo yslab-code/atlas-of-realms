@@ -807,3 +807,107 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
   font-size: .8rem;
   padding: .28rem .52rem;
 }
+#map-layer {
+  width: auto;
+  min-height: 34px;
+  padding: .2rem .45rem;
+  font-size: .82rem;
+  background: #f8f3e3ef;
+  box-shadow: 0 1px 3px #36524122;
+}
+.pending-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  background: #eae4ce;
+  border: 1px solid #b5a77c;
+  border-radius: 5px;
+  padding: .18rem .4rem;
+  font-size: .78rem;
+}
+.pending-chip button {
+  min-height: 26px;
+  padding: .1rem .4rem;
+  font-size: .75rem;
+}
+.dispatch-bar input[type='range'] {
+  min-height: 32px;
+  padding: 0;
+  margin: .25rem 0;
+  accent-color: var(--deep);
+}
+.diplomacy-list {
+  display: grid;
+  gap: .4rem;
+  margin: .5rem 0;
+}
+.diplomacy-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: .55rem;
+  padding: .35rem .5rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #faf6ea;
+}
+.diplomacy-row button {
+  min-width: 72px;
+  min-height: 40px;
+}
+.memorial .decision {
+  min-height: 48px;
+  padding: .48rem .65rem;
+}
+.memorial-detail {
+  margin-top: .45rem;
+  font-size: .82rem;
+}
+@media (max-height: 410px) and (orientation: landscape) {
+  .top {
+    min-height: 38px;
+    padding: .18rem max(.55rem, env(safe-area-inset-right)) .18rem max(.55rem, env(safe-area-inset-left));
+    gap: .4rem;
+  }
+  .top button {
+    min-height: 34px;
+    padding: .2rem .55rem;
+  }
+  .tools {
+    top: 43px;
+  }
+  .tools button {
+    min-height: 30px;
+    padding: .2rem .45rem;
+    font-size: .8rem;
+  }
+  #panel {
+    top: 79px;
+    bottom: 6px;
+  }
+  .preview #panel {
+    top: 43px;
+  }
+  .hasdock .mapbar {
+    top: 79px;
+  }
+  #dock {
+    width: min(360px, 50vw);
+    bottom: 6px;
+  }
+  #dock .scroll {
+    max-height: 52vh;
+    padding: .45rem .6rem;
+  }
+  .decision, .dispatch-bar .primary, .diplomacy-row button, dialog .actions button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  #toast {
+    bottom: 58px;
+  }
+  dialog .scroll {
+    max-height: calc(92dvh - 54px);
+    padding: .55rem .75rem;
+  }
+}

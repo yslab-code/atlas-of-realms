@@ -1,6 +1,7 @@
 // The first six plates are dedicated to named story characters. Generated people
 // keep their plate across appointments and save/reload without changing the save format.
 import {
+  aptitude,
   previewOrder,
   type Action,
   type Game,
@@ -68,7 +69,9 @@ export function talentDossier(g: Game, t: Talent, selected: number) {
     t.role === 'governor'
       ? t.target
       : (own.find((r) => r.id === selected)?.id ?? own[0]?.id);
-  return `<div class="talent-dossier"><figure class="portrait-leaf">${art(g, t)}<figcaption>${plate(g, t) < 6 ? '历史人物 · 艺术演绎' : '本局架空人物'}</figcaption></figure><div class="dossier-facts"><h3>${esc(t.name)}</h3><p>${discipline[t.focus]} · 才能 ${t.skill}</p><dl><div><dt>现职</dt><dd>${esc(post(g, t))}</dd></div><div><dt>致仕</dt><dd>第 ${t.retire} 季</dd></div></dl><form class="appointment" data-form="appoint"><label>任命职务<select name="role">${opts(
+  const govApt = aptitude(t, 'governor');
+  const mandateNote = govApt >= 4 ? '适任极佳：委办跨季赈务可当季送足并额外安民' : govApt === 3 ? '适任稳健：委办赈务一两季分批送达' : '民政适任偏低：委办赈务需分两季缓送';
+  return `<div class="talent-dossier"><figure class="portrait-leaf">${art(g, t)}<figcaption>${plate(g, t) < 6 ? '历史人物 · 艺术演绎' : '本局架空人物'}</figcaption></figure><div class="dossier-facts"><h3>${esc(t.name)}</h3><p>${discipline[t.focus]} · 才能 ${t.skill}</p><p class="hint">${esc(mandateNote)}</p><dl><div><dt>现职</dt><dd>${esc(post(g, t))}</dd></div><div><dt>致仕</dt><dd>第 ${t.retire} 季</dd></div></dl><form class="appointment" data-form="appoint"><label>任命职务<select name="role">${opts(
     [
       ['governor', '地方官'],
       ['scholar', '学者'],

@@ -1,4 +1,4 @@
-import {evacuateStrandedArmies, hasPact, seat, treatyNames, type Game, type Nation, type Action, type Result} from './rules.js';
+import {evacuateStrandedArmies, hasPact, seat, supplyRoute, treatyNames, type Game, type Nation, type Action, type Pact, type Result} from './rules.js';
 
 export interface War {a:number;b:number;since:number}
 type Bilateral = {a:number;b:number};
@@ -110,7 +110,8 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
   const threshold={truce:35,peace:47,passage:33,trade:30,alliance:62}[a.kind];
   const influence=settlement?Math.min(25,Math.floor(13*armySize(n)/Math.max(30,armySize(other))))+
     Math.min(24,(g.turn-war!.since)*2)+Math.min(24,Math.floor(indemnity/4))+(cede!==undefined?22:0):0;
-  const score=relation+influence-Math.max(0,Math.ceil((60-trust)/2));
+  const styleBonus=old&&other.leader?.style==='守诺'?5:0;
+  const score=relation+influence+styleBonus-Math.max(0,Math.ceil((60-trust)/2));
   if(!consent&&score<threshold)return rejected(country+'拒绝'+treatyNames[a.kind]+'：关系 '+relation+'、信誉 '+trust+
     (settlement?'、兵势与议和条件 +'+influence:'')+'，综合 '+score+'，需 '+threshold);
   const duration=a.kind==='truce'?4:a.kind==='peace'?8:a.kind==='alliance'?20:12;
@@ -153,4 +154,58 @@ export function honorTreaties(g:Game){
   if(g.turn%8===0)for(let i=0;i<g.nations.length;i++)if(g.treaties.some(t=>t.a===i||t.b===i)){
     const n=g.nations[i];n.reputation=Math.min(85,reputation(n)+1);
   }
+}
+
+export interface DiplomacyAnalysis{
+  willing:boolean;
+  score:number;
+  threshold:number;
+  status:string;
+  summary:string;
+  factors:string[];
+  routeHint?:string;
+}
+
+export function analyzeDiplomacy(g:Game,actor:number,partner:number,kind:Pact,targetRegion?:number):DiplomacyAnalysis{
+  const n=g.nations[actor],other=g.nations[partner],status=diplomaticStatus(g,actor,partner);
+  const threshold={truce:35,peace:47,passage:33,trade:30,alliance:62}[kind];
+  if(!n||!other||actor===partner)return {willing:false,score:0,threshold,status,summary:'对象无效',factors:[]};
+  const relation=n.relations[partner],trust=reputation(n),war=g.wars?.find(w=>pair(w,actor,partner));
+  const contracts=g.treaties.filter(t=>pair(t,actor,partner));
+  const old=contracts.find(t=>t.kind===kind);
+  const settlement=kind==='peace'||kind==='truce';
+  const factors:string[]=[`当前关系 ${relation}`,`本国信誉 ${trust}`];
+  let routeHint:string|undefined;
+  if(targetRegion!==undefined&&g.world.regions[targetRegion]){
+    const rName=g.world.regions[targetRegion].name;
+    if(kind==='passage'){
+      const cap=seat(g,actor);
+      const already=cap>=0&&supplyRoute(g,actor,cap,targetRegion).length>0;
+      if(!already)routeHint=`取得通行后可经${g.world.countries[partner].name}境调兵或通粮往${rName}`;
+    }else if(kind==='trade'){
+      routeHint=`通商后可经${g.world.countries[partner].name}境开办粮物贸易（不自动包含军团借道）`;
+    }
+  }
+  if(settlement&&!war){
+    return {willing:false,score:relation,threshold,status,summary:'双方并未交战，无须'+treatyNames[kind],factors,routeHint};
+  }
+  if(!settlement&&war){
+    return {willing:false,score:relation,threshold,status,summary:'双方正在交战，须先停战或和谈',factors,routeHint};
+  }
+  if(old&&old.remaining>4){
+    return {willing:true,score:relation,threshold,status,summary:`现约尚余 ${old.remaining} 季，无须重签`,factors,routeHint};
+  }
+  const influence=settlement?Math.min(25,Math.floor(13*armySize(n)/Math.max(30,armySize(other))))+Math.min(24,(g.turn-war!.since)*2):0;
+  if(settlement)factors.push(`兵势与战期修正 +${influence}`);
+  const trustPenalty=Math.max(0,Math.ceil((60-trust)/2));
+  if(trustPenalty>0)factors.push(`信誉折减 −${trustPenalty}`);
+  const styleBonus=old&&other.leader?.style==='守诺'?5:0;
+  if(styleBonus>0)factors.push(`对方守诺续约 +${styleBonus}`);
+  const score=relation+influence+styleBonus-trustPenalty;
+  const willing=score>=threshold;
+  const consequence=kind==='truce'?'（停战 4 季后恢复交战）':kind==='peace'?'（结束战争，和约保护 8 季）':kind==='passage'?'（准许过境行军与调粮 12 季）':kind==='trade'?'（准许互市并开放商路 12 季）':'（同盟 20 季，共同御敌并开放通行通商）';
+  const summary=willing
+    ?`当前愿签${treatyNames[kind]}${consequence}（综合 ${score} ≥ ${threshold}）`
+    :`当前拒绝${treatyNames[kind]}：综合 ${score}，尚差 ${threshold-score}（可先遣使赠礼修好或调整条件）`;
+  return {willing,score,threshold,status,summary,factors,routeHint};
 }

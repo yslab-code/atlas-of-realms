@@ -1,9 +1,9 @@
-import {atWar,hasPact,openEdge,reputation,seat,type Game,type Result} from './rules.js';
+import {addChronicle,aptitude,atWar,hasPact,openEdge,order,provinceFood,reputation,seat,supplyRoute,type Game,type Result} from './rules.js';
 import {chronicle} from './stories.js';
 declare module './rules.js' { interface Game {councilTurn?:number;councilHistory?:Record<string,number>} }
 type Cost=Partial<Record<'gold'|'grain'|'goods',number>>;
 interface Choice {id:string;label:string;effect:string;cost:Cost;apply:()=>void}
-interface Decision {id:string;title:string;text:string;options:Choice[]}
+interface Decision {id:string;title:string;text:string;detail?:string;options:Choice[]}
 function audience(g:Game):Decision|null{
  const s=g.story,n=g.nations[g.player],capital=seat(g,g.player);if(capital<0)return null;
  const own=g.world.regions.filter(r=>r.owner===g.player);
@@ -85,15 +85,114 @@ function audience(g:Game):Decision|null{
     choice('levy','征调本地水手','节省现款，受援城民心−5。',{},()=>{morale(cityP,-5);}));
   }
  }
+ // Quick conquest and challenges skip routine domestic petitions.
+ if(g.playstyle==='quick'||g.playstyle==='challenge')return null;
  // Free campaigns and completed stories receive seasonal petitions driven by live state.
- if((s&&!s.ended)||g.councilTurn===year||year<3||year%3!==0)return null;
+ if((s&&!s.ended)||g.councilTurn===year)return null;
  const hist=g.councilHistory??{};
  const ready=(k:string,cd=9)=>year-(hist[k]??-99)>=cd;
+
+ // 1. Active relief mandate blocked by broken supply line -> only ask when exception happens
+ const blockedMandate=(g.mandates??[]).find(m=>m.status==='active'&&m.kind==='relief_commission'&&g.world.regions[m.regionId]?.owner===g.player&&supplyRoute(g,g.player,seat(g,g.player),m.regionId).length===0);
+ if(blockedMandate&&ready('mandate_exc',4)){
+  const r=g.world.regions[blockedMandate.regionId],left=blockedMandate.reservedGrain??0;
+  return {
+   id:'mandate_exc-'+year,
+   title:`急报 · ${r.name}赈路中断`,
+   text:`${blockedMandate.title}尚余 ${left} 粮待送，但往${r.name}通路受阻，守令请旨变通。`,
+   detail:`已送达 ${blockedMandate.delivered} 粮保留本地，不追回；若撤回余粮，${left} 粮即刻退回国仓。`,
+   options:[
+    choice('remit',`改行缓征${r.name}四季`,`收回余粮 ${left} 并免${r.name}四季度赋税，期满自动恢复原税例。`,{},()=>{
+     if(left>0){n.grain+=left;blockedMandate.reservedGrain=0;}
+     blockedMandate.status='revoked';blockedMandate.summary=`路阻改行缓征，退回未用 ${left} 粮`;
+     order(g,{type:'taxRemission',region:r.id,seasons:4},g.player);
+    }),
+    choice('wait','暂留额度待路通',`保留 ${left} 粮专款，待水退或借道恢复后由原守令续送。`,{},()=>{
+     blockedMandate.summary=`暂留 ${left} 粮待路通后续送`;
+    })
+   ]
+  };
+ }
+
+ if(year<3||year%3!==0)return null;
  const hungry=own.find(r=>g.provinces[r.id].food<8);
  if(hungry&&(n.shortage>0||hungry.id===capital)&&ready('shortage',6))
   return card('shortage-'+year,'急奏 · '+hungry.name+'粮价骤起','当地存粮即将告罄，商人和官仓分别呈上补给方案。',
    choice('grain','从国仓赈给','拨国粮30至当地，民心+6。',{grain:30},()=>{g.provinces[hungry.id].food+=30;morale(g.provinces[hungry.id],6);}),
    choice('reserve','平粜限价保军','拨20金补贴市价、省粮+14，民心−2。',{gold:20},()=>{g.provinces[hungry.id].food+=14;morale(g.provinces[hungry.id],-2);}));
+
+ // 2. Core governance grain dilemma: needy province vs frontier garrison (only when crisis exists!)
+ const poorProvince=own.find(r=>!(g.mandates??[]).some(m=>m.status==='active'&&m.kind==='relief_commission'&&m.regionId===r.id)&&
+  (g.provinces[r.id].food<18||provinceFood(g,r.id).balance<0));
+ const frontierGuard=own.find(r=>r.id!==poorProvince?.id&&(n.armies.some(a=>a.region===r.id&&a.troops>0)||r.neighbors.some(v=>g.world.regions[v].owner!==g.player)));
+ if(poorProvince&&frontierGuard&&ready('dilemma',9)){
+  const pPoor=g.provinces[poorProvince.id],pFront=g.provinces[frontierGuard.id];
+  const sponsor=n.talents.find(t=>t.role==='scholar')??n.talents[0];
+  const currentGov=n.talents.find(t=>t.role==='governor'&&t.target===poorProvince.id);
+  const exec=currentGov??n.talents.slice().sort((a,b)=>aptitude(b,'governor')-aptitude(a,'governor')).find(t=>t.role==='idle')??n.talents[0];
+  const execPower=exec?aptitude(exec,'governor'):2;
+  const routeOpen=supplyRoute(g,g.player,capital,poorProvince.id).length>0;
+  const frontRouteOpen=supplyRoute(g,g.player,capital,frontierGuard.id).length>0;
+  const canAfford=n.grain>=24;
+  const speedText=execPower>=4?'当季一次送足':execPower===3?'约一两季分批送达':'跨两季缓缓送达';
+  const detailText=`主办：${sponsor?.name??'户曹'}｜执行：${exec?.name??'地方官'}（民政适任 ${execPower}，${speedText}）。`+
+   `${poorProvince.name}存粮 ${pPoor.food}，本季净余 ${provinceFood(g,poorProvince.id).balance}；${frontierGuard.name}存粮 ${pFront.food}。`+
+   (routeOpen?'粮道畅通，同一笔 24 粮只能先保一处。':'往'+poorProvince.name+'粮道受阻，已切为可执行替案。');
+
+  if(routeOpen&&canAfford){
+   return {
+    id:'dilemma-'+year,
+    title:`御前奏折 · ${poorProvince.name}与${frontierGuard.name}争粮`,
+    text:`${poorProvince.name}县令与${frontierGuard.name}守将都在等这批 24 粮，入冬前国仓只能先保一处。`,
+    detail:detailText,
+    options:[
+     choice('relief',`开仓赈民（${poorProvince.name}）`,`拨 24 粮交${exec?.name??'守令'}跨季办理，预计${poorProvince.name}过冬无虞（${speedText}）；边军口粮须另筹。`,{grain:24},()=>{
+      if(exec&&exec.role==='idle'){exec.role='governor';exec.target=poorProvince.id;}
+      (g.mandates??=[]).push({
+       id:`relief-${poorProvince.id}-${g.turn}`,kind:'relief_commission',title:`${poorProvince.name}奉诏赈济`,
+       sponsorTalentId:sponsor?.id,executorTalentId:exec?.id,regionId:poorProvince.id,altRegionId:frontierGuard.id,
+       quota:24,delivered:0,reservedGrain:24,startTurn:g.turn,expiresTurn:g.turn+3,status:'active',
+       summary:`已拨 24 粮，由${exec?.name??'地方官'}赴${poorProvince.name}办理`
+      });
+      addChronicle(g,'mandate',`${poorProvince.name}赈务`,
+       `${sponsor?.name??'朝廷'}主议，委${exec?.name??'守令'}拨 24 粮赈${poorProvince.name}，${frontierGuard.name}暂留旧防。`,[poorProvince.id,frontierGuard.id]);
+     }),
+     choice('army',`先保边军（${frontierGuard.name}）`,`${frontRouteOpen?'拨 24 粮充实'+frontierGuard.name+'军储（+20粮，余4留府）':'留足中央军储并稳固'+frontierGuard.name+'守备'}；${poorProvince.name}仍有缺粮风险。`,{grain:frontRouteOpen?20:0},()=>{
+      if(frontRouteOpen)pFront.food+=20;
+      else n.grain+=6;
+      morale(pFront,3);
+      addChronicle(g,'mandate',`先保${frontierGuard.name}边军`,
+       `御批先保${frontierGuard.name}军需，${poorProvince.name}未获足额赈济。`,[frontierGuard.id,poorProvince.id]);
+     })
+    ]
+   };
+  }else{
+   // Blocked road or empty granary -> never show an impossible "deliver 24 grain" button!
+   const neighbor=own.find(r=>r.id!==poorProvince.id&&r.neighbors.includes(poorProvince.id)&&openEdge(g,r.id,poorProvince.id)&&g.provinces[r.id].food>=32);
+   return {
+    id:'dilemma-'+year,
+    title:`御前奏折 · ${poorProvince.name}河桥已断`,
+    text:`${poorProvince.name}告急，但${!routeOpen?'国都至当地粮道受阻':'国仓余粮不足'}，无法从京仓直接拨送 24 粮。`,
+    detail:detailText,
+    options:[
+     choice('remit',`缓征${poorProvince.name}四季`,`免收${poorProvince.name}四季度赋税，期满自动恢复原税例（预计留存本地口粮与民心）。`,{},()=>{
+      order(g,{type:'taxRemission',region:poorProvince.id,seasons:4},g.player);
+      morale(pPoor,4);
+     }),
+     neighbor
+      ? choice('neighbor_relief',`委托邻县${neighbor.name}协赈`,`从${neighbor.name}现仓就近调拨 16 粮至${poorProvince.name}（实到 16，解燃眉之急）。`,{},()=>{
+         const amt=Math.min(16,Math.max(0,g.provinces[neighbor.id].food-15));
+         g.provinces[neighbor.id].food-=amt;pPoor.food+=amt;
+         addChronicle(g,'mandate',`${neighbor.name}协赈${poorProvince.name}`,`河桥阻断，就近从${neighbor.name}协拨 ${amt} 粮至${poorProvince.name}。`,[neighbor.id,poorProvince.id]);
+        })
+      : choice('hold_front',`保${frontierGuard.name}固守待晴`,`暂保${frontierGuard.name}防务（民心 +3），待${poorProvince.name}通路恢复再议。`,{},()=>{
+         morale(pFront,3);
+         addChronicle(g,'mandate',`${poorProvince.name}路阻待晴`,`粮道未通，暂固${frontierGuard.name}边防。`,[frontierGuard.id,poorProvince.id]);
+        })
+    ]
+   };
+  }
+ }
  const lost=g.lostProvince;
  if(lost&&g.turn-lost.turn<=2&&g.world.regions[lost.region]?.owner!==g.player&&ready('loss',6)){
   const lostR=g.world.regions[lost.region],foeName=g.world.countries[lost.enemy]?.name??'敌军';
@@ -128,6 +227,21 @@ function audience(g:Game):Decision|null{
   return card('frontier-'+year,'边警 · '+frontier.name+'前线吃紧','敌军逼近边地，前线将领与守吏请示增兵或修筑关城。',
    choice('fortify','拨料筑关固守','耗35物资在'+frontier.name+'增筑1级关城，当地民心+3。',{goods:35},()=>{fp.buildings.fort=Math.min(3,(fp.buildings.fort??0)+1);morale(fp,3);}),
    choice('levy','重赏募兵驰援','拨45金于当地募壮丁35人入伍（不耗物资）。',{gold:45},()=>{const a=n.armies.find(x=>x.region===frontier.id)||n.armies[0];if(a)a.troops+=35;else n.armies.push({id:n.nextArmy++,region:frontier.id,troops:35,target:null,defending:true});}));
+ }
+ const retentionTarget=year>=6?own.find(r=>!g.provinces[r.id].retainedTax&&r.neighbors.some(v=>g.world.regions[v].owner!==g.player)&&n.armies.some(a=>a.region===r.id&&a.troops>0)):undefined;
+ if(retentionTarget&&ready('retention',12)){
+  return {
+   id:'retention-'+year,
+   title:`边政 · ${retentionTarget.name}边臣请留税`,
+   text:`${retentionTarget.name}守臣奏请截留本地半数赋税自养守军，以省转运之劳；此举仅限留税与本地粮补，中央仍保有驻军调遣权。`,
+   detail:`准留后${retentionTarget.name}上缴国库减半，每季自补守备粮并稳固民心；亦可随时在政务中收回。`,
+   options:[
+    choice('grant',`准${retentionTarget.name}留半税养军`,'国库从当地减半收税，守备较易续守，随时可收回。',{},()=>{
+     order(g,{type:'frontierRetention',region:retentionTarget.id,grant:true},g.player);
+    }),
+    choice('central','维持中央全额统筹','保留全额税入中央调度，边防军需仍由朝廷调拨。',{},()=>{})
+   ]
+  };
  }
  if((g.wars??[]).some(w=>w.a===g.player||w.b===g.player)&&n.goods>=50&&ready('warlog',6)){
   return card('warlog-'+year,'军需 · 兵甲整备','战事方殷，兵部议请动用库存物资精造军械或折变充饷。',
@@ -182,7 +296,7 @@ function audience(g:Game):Decision|null{
 }
 export function currentDecision(g:Game){
  const card=audience(g);if(!card)return null;
- return {id:card.id,title:card.title,text:card.text,options:card.options.map(({id,label,effect})=>({id,label,effect}))};
+ return {id:card.id,title:card.title,text:card.text,detail:card.detail,options:card.options.map(({id,label,effect})=>({id,label,effect}))};
 }
 export function resolveDecision(g:Game,event:string,id:string,apply:boolean):Result{
  const card=audience(g),selected=card?.options.find(o=>o.id===id);
