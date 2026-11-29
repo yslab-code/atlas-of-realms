@@ -1,4 +1,4 @@
-import { atWar, personality, reputation } from './diplomacy.js';
+import { atWar, coalitionTargets, personality, reputation } from './diplomacy.js';
 import {
   effectiveDifficulty,
   ensureLeaders,
@@ -100,7 +100,7 @@ function collectFrontCandidates(
         }
         if (host === id) continue;
       }
-      if (hasPact(g, id, host, ['alliance', 'peace', 'truce'])) continue;
+      if (hasPact(g, id, host, ['alliance', 'peace', 'truce', 'marriage', 'vassal'])) continue;
       if (seenTargets.has(target)) continue;
 
       const hostile = atWar(g, id, host),
@@ -290,7 +290,13 @@ export function planDiplomacy(g: Game, id: number) {
   const style = n.leader?.style ?? '守诺';
   const obs = publicObservation(g, id);
 
-  // Easy AI keeps diplomacy minimal
+  // Easy AI checks urgent counter-subvert warning only, otherwise keeps diplomacy minimal
+  const warnedOp = (g.operations ?? []).find(
+    (op) => op.kind === 'subvert' && op.targetNation === id && op.warned && op.targetRegion !== undefined,
+  );
+  if (warnedOp && warnedOp.targetRegion !== undefined && n.gold >= 30) {
+    if (order(g, { type: 'counterSubvert', region: warnedOp.targetRegion }, id).ok) return;
+  }
   if (diff === 'easy') return;
 
   // Find reachable foreign countries (adjacent or 2-step via passage)
@@ -346,11 +352,37 @@ export function planDiplomacy(g: Game, id: number) {
     }
   }
 
-  // 2. React to common threat / near-victory balancing
+  // 2. React to common threat / near-victory balancing (alliance & coalition)
   const top = scored[0];
   if (!top) return;
+  const cTargets = coalitionTargets(g, id);
+  if (cTargets.length && n.gold >= 50 && (g.turn + id) % 4 === 0) {
+    const hegemon = cTargets[0].nation;
+    const allyCand = scored.find(
+      (s) => s.other !== hegemon && !hasPact(g, s.other, hegemon, ['alliance', 'vassal']) && !hasPact(g, id, s.other, ['coalition']),
+    );
+    if (allyCand && order(g, { type: 'treaty', partner: allyCand.other, kind: 'coalition', against: hegemon }, id).ok) return;
+  }
   if (top.commonThreat && top.rel >= 58 && !top.hasAlly && n.gold >= 40) {
     if (order(g, { type: 'treaty', partner: top.other, kind: 'alliance' }, id).ok) return;
+  }
+  if (
+    profile !== '扩张' &&
+    (g.turn + id) % 10 === 0 &&
+    n.gold >= 130 &&
+    reputation(n) >= 52 &&
+    !g.treaties.some((t) => t.kind === 'marriage' && (t.a === id || t.b === id))
+  ) {
+    const bride = scored.find((s) => s.rel >= 60 && !s.hasAlly);
+    if (bride && order(g, { type: 'treaty', partner: bride.other, kind: 'marriage' }, id).ok) return;
+  }
+  if ((diff === 'hard' || diff === 'expert') && n.gold >= 220 && (g.turn + id) % 8 === 0) {
+    const embattledAlly = scored.find(
+      (s) => s.hasAlly && (g.wars ?? []).some((w) => w.a === s.other || w.b === s.other) && g.nations[s.other].gold < 90,
+    );
+    if (embattledAlly && !(g.subsidies ?? []).some((s) => s.from === id && s.to === embattledAlly.other)) {
+      if (order(g, { type: 'subsidy', partner: embattledAlly.other, amount: 20, seasons: 3 }, id).ok) return;
+    }
   }
 
   // 3. Renew or switch trade partners according to conduct style ('守诺' vs '务实')
@@ -419,11 +451,15 @@ export function planFront(g: Game, id: number) {
 
   const allyFoes = new Set<number>();
   for (const t of g.treaties) {
-    if (t.kind !== 'alliance' || (t.a !== id && t.b !== id)) continue;
+    if (t.a !== id && t.b !== id) continue;
     const ally = t.a === id ? t.b : t.a;
-    for (const w of g.wars ?? []) {
-      if (w.a === ally) allyFoes.add(w.b);
-      else if (w.b === ally) allyFoes.add(w.a);
+    if (t.kind === 'alliance') {
+      for (const w of g.wars ?? []) {
+        if (w.a === ally) allyFoes.add(w.b);
+        else if (w.b === ally) allyFoes.add(w.a);
+      }
+    } else if (t.kind === 'coalition' && t.against !== undefined) {
+      if (atWar(g, ally, t.against)) allyFoes.add(t.against);
     }
   }
 

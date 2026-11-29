@@ -2,6 +2,9 @@
 import { generateWorld, type World, type WorldOptions } from './world.js';
 import {
   atWar,
+  CITY_SEALS,
+  cityTierName,
+  coalitionTargets,
   createGame,
   difficultyNames,
   effectiveDifficulty,
@@ -27,7 +30,9 @@ import {
   type ChallengeId,
   type Difficulty,
   type Game,
+  type InitialRelation,
   type Options,
+  type Pact,
   type Playstyle,
   type Resource,
 } from './rules.js';
@@ -111,6 +116,9 @@ let chosenStory: StoryId | undefined,
   playstyle: Playstyle = 'quick',
   aiDifficulty: Difficulty = 'normal',
   difficultyOverrides: Record<number, Difficulty> = {},
+  initialRelations: Record<number, InitialRelation> = {},
+  setupDiffOpen = false,
+  setupDipOpen = false,
   player = 0,
   mode: Options['victory'] = 'unity',
   kind: Kind = 'random',
@@ -262,6 +270,10 @@ function openSetup(id: StoryId | undefined, preset = false) {
   ratio = 0.55;
   disaster = 1;
   aiDifficulty = 'normal';
+  difficultyOverrides = {};
+  initialRelations = {};
+  setupDiffOpen = false;
+  setupDipOpen = false;
   mode = id ? 'sandbox' : preset ? 'score' : 'unity';
   enabled = false;
   wasEnabled = false;
@@ -371,19 +383,52 @@ function drawSetup() {
         disaster,
       )}</select></label></div><label>世界种子<input type="number" min="0" max="4294967295" id="seed" value="${world.seed}"></label><div class="actions">${button('应用设置', 'apply-map')}${button('随机种子', 'reroll')}${button('一键随机', 'random-settings')}${button('复制种子', 'copy-seed')}</div>`;
   const openingNote = !chosenStory ? inspectQuickOpening(world, player).summary : '';
-  const overrideCount = Object.keys(difficultyOverrides).filter((k) => Number(k) !== player).length;
+  const validIds = new Set(world.countries.map((c) => c.id));
+  for (const k of Object.keys(difficultyOverrides)) if (!validIds.has(+k) || +k === player) delete difficultyOverrides[+k];
+  for (const k of Object.keys(initialRelations)) if (!validIds.has(+k) || +k === player) delete initialRelations[+k];
+  const otherCountries = world.countries.filter((c) => c.id !== player);
+  const overrideEntries = Object.entries(difficultyOverrides)
+    .map(([k, v]) => [+k, v] as const)
+    .filter(([nid]) => nid !== player && world.countries[nid]);
+  const overrideChips = overrideEntries
+    .map(
+      ([nid, lvl]) =>
+        `<span class="setup-chip">${esc(world.countries[nid].name)} · ${esc(difficultyNames[lvl])}<button type="button" data-do="rm-override-${nid}" aria-label="移除${esc(world.countries[nid].name)}难度设置">×</button></span>`,
+    )
+    .join('');
   const rivalControl =
-    !chosenStory && world.countries.length > 1
-      ? `<details class="card"><summary>指定宿敌难度（已覆写 ${overrideCount} 国）</summary><div class="grid"><label>目标国家<select id="override-nation">${opts(
-          world.countries.filter((c) => c.id !== player).map((c) => [c.id, c.name + (difficultyOverrides[c.id] ? '（' + difficultyNames[difficultyOverrides[c.id]] + '）' : '')]),
-        )}</select></label><label>该国强度<select id="override-level">${opts(Object.entries(difficultyNames), aiDifficulty)}</select></label></div><div class="actions">${button('设为宿敌强度', 'set-override')}${overrideCount ? button('一键清除覆写', 'clear-overrides') : ''}</div></details>`
+    !chosenStory && otherCountries.length > 0
+      ? `<details class="card" data-setup-box="diff"${setupDiffOpen ? ' open' : ''}><summary>国别 AI 难度设置（已单独设置 ${overrideEntries.length} 国）</summary>${overrideChips ? `<div class="actions">${overrideChips}</div>` : ''}<div class="grid"><label>目标国家<select id="override-nation">${opts(
+          otherCountries.map((c) => [c.id, c.name + (difficultyOverrides[c.id] ? '（' + difficultyNames[difficultyOverrides[c.id]] + '）' : '')]),
+        )}</select></label><label>该国强度<select id="override-level">${opts(Object.entries(difficultyNames), aiDifficulty)}</select></label></div><div class="actions">${button('添加/更新该国难度', 'set-override')}${overrideEntries.length ? button('一键清除全部', 'clear-overrides') : ''}</div></details>`
+      : '';
+  const relNames: Record<InitialRelation, string> = {
+    alliance: '开局同盟（关系 76）',
+    trade: '开局通商（关系 58）',
+    marriage: '开局和亲（关系 66，限1国）',
+    rival: '宿敌交战（关系 10）',
+  };
+  const relEntries = Object.entries(initialRelations)
+    .map(([k, v]) => [+k, v] as const)
+    .filter(([nid]) => nid !== player && world.countries[nid]);
+  const relChips = relEntries
+    .map(
+      ([nid, rel]) =>
+        `<span class="setup-chip">${esc(world.countries[nid].name)} · ${esc(relNames[rel].split('（')[0])}<button type="button" data-do="rm-rel-${nid}" aria-label="移除${esc(world.countries[nid].name)}关系预设">×</button></span>`,
+    )
+    .join('');
+  const dipControl =
+    !locked && otherCountries.length > 0
+      ? `<details class="card" data-setup-box="dip"${setupDipOpen ? ' open' : ''}><summary>开局外交关系预设（可选，已设 ${relEntries.length} 国）</summary>${relChips ? `<div class="actions">${relChips}</div>` : ''}<div class="grid"><label>外国势力<select id="preset-rel-nation">${opts(
+          otherCountries.map((c) => [c.id, c.name + (initialRelations[c.id] ? '（' + relNames[initialRelations[c.id]].split('（')[0] + '）' : '')]),
+        )}</select></label><label>开局关系<select id="preset-rel-kind">${opts(Object.entries(relNames))}</select></label></div><div class="actions">${button('添加/更新关系预设', 'set-preset-rel')}${relEntries.length ? button('清除关系预设', 'clear-preset-rels') : ''}</div><p class="hint">可同时预设多个同盟、通商、和亲或宿敌交战国，不局限于单国宿敌。</p></details>`
       : '';
 
   panel.hidden = false;
   panel.innerHTML = `<div class="panelhead"><div><small>${chosenStory ? '故事模式' : playstyle === 'quick' ? '快速征服' : '深度治国'}</small><h2>开局舆图</h2></div></div><div class="scroll">${playCfg}${setting}${settings}<label>执政国家<select id="country">${opts(
     (locked ? world.countries.slice(0, 1) : world.countries).map((c) => [c.id, c.name]),
     player,
-  )}</select></label>${!chosenStory ? `<label>胜利条件<select id="win">${opts(Object.entries(seasons), mode)}</select></label>` : ''}${openingNote ? `<p class="card hint">${esc(openingNote)}</p>` : ''}${rivalControl}<p class="hint">${locked ? '原版剧本已指定开局势力。' : '可点选地图上的省区选择所属国家。'}${enabled ? ' 已启用资源修改器。' : ''}</p></div>`;
+  )}</select></label>${!chosenStory ? `<label>胜利条件<select id="win">${opts(Object.entries(seasons), mode)}</select></label>` : ''}${openingNote ? `<p class="card hint">${esc(openingNote)}</p>` : ''}${rivalControl}${dipControl}<p class="hint">${locked ? '原版剧本已指定开局势力。' : '可点选地图上的省区选择所属国家。'}${enabled ? ' 已启用资源修改器。' : ''}</p></div>`;
 }
 
 function readSetup() {
@@ -410,6 +455,7 @@ function initial() {
     playstyle: chosenStory ? 'story' : playstyle,
     aiDifficulty,
     difficultyOverrides,
+    initialRelations,
   });
 }
 
@@ -523,27 +569,52 @@ function openDiplomacyCard(partnerId: number, focusRegionId?: number) {
   const contracts = g.treaties.filter(
     (t) => (t.a === g.player && t.b === partnerId) || (t.b === g.player && t.a === partnerId),
   );
-  const kinds: ('trade' | 'passage' | 'alliance' | 'truce' | 'peace')[] = war
+  const cTargets = coalitionTargets(g, g.player);
+  const defaultAgainst = cTargets[0]?.nation;
+  const kinds: Pact[] = war
     ? ['truce', 'peace']
-    : ['trade', 'passage', 'alliance'];
-  const analyses = kinds.map((k) => ({ kind: k, ...analyzeDiplomacy(g, g.player, partnerId, k, focusRegionId) }));
+    : ['trade', 'passage', 'alliance', 'marriage', ...(cTargets.length ? (['coalition'] as Pact[]) : []), 'vassal'];
+  const analyses = kinds.map((k) => ({
+    kind: k,
+    ...analyzeDiplomacy(g, g.player, partnerId, k, focusRegionId, k === 'coalition' ? defaultAgainst : undefined),
+  }));
   const giftPreview = previewOrder(g, { type: 'gift', partner: partnerId, resource: 'gold', amount: 25 });
   const declarePreview = previewOrder(g, { type: 'declare', partner: partnerId });
   const breakPreview = previewOrder(g, { type: 'breakPact', partner: partnerId });
+  const allyContract = contracts.find((t) => t.kind === 'alliance' && !t.dissolving);
+  const subsidyPreview = !war ? previewOrder(g, { type: 'subsidy', partner: partnerId, amount: 20, seasons: 4 }) : null;
 
   const contractLine = contracts.length
     ? contracts
         .map(
           (t) =>
-            `${treatyNames[t.kind]}（余 ${t.remaining} 季${t.kind === 'truce' ? '，期满复战' : t.kind === 'peace' ? '，结束战争' : ''}）`,
+            `${treatyNames[t.kind]}（余 ${t.remaining} 季${t.dissolving ? '，下季解盟' : t.kind === 'truce' ? '，期满复战' : t.kind === 'peace' ? '，结束战争' : ''}）`,
         )
         .join(' · ')
     : '暂无生效条约';
 
   const actionButtons = analyses
     .map((a) => {
-      const p = previewOrder(g, { type: 'treaty', partner: partnerId, kind: a.kind });
-      return `<div class="diplomacy-row"><button type="button" class="${a.willing && p.ok ? 'primary' : ''}" data-do="dip-treaty-${partnerId}-${a.kind}" ${p.ok ? '' : 'disabled'}>${esc(treatyNames[a.kind])}</button><small>${esc(a.summary)}${a.routeHint ? ' · ' + esc(a.routeHint) : ''}</small></div>`;
+      const action: Action =
+        a.kind === 'coalition' && defaultAgainst !== undefined
+          ? { type: 'treaty', partner: partnerId, kind: a.kind, against: defaultAgainst }
+          : { type: 'treaty', partner: partnerId, kind: a.kind };
+      const p = previewOrder(g, action);
+      const co = a.counterOffer;
+      const coBtn = co
+        ? (() => {
+            const coAct: Action = {
+              type: 'treaty',
+              partner: partnerId,
+              kind: a.kind,
+              indemnity: co.indemnity,
+              ...(a.kind === 'coalition' && defaultAgainst !== undefined ? { against: defaultAgainst } : {}),
+            };
+            const cp = previewOrder(g, coAct);
+            return ` <button type="button" class="counter-btn" data-do="dip-counter-${partnerId}-${a.kind}-${co.indemnity}" ${cp.ok ? '' : 'disabled'} title="${esc(cp.message)}">${esc(co.label)}</button>`;
+          })()
+        : '';
+      return `<div class="diplomacy-row"><button type="button" class="${a.willing && p.ok ? 'primary' : ''}" data-do="dip-treaty-${partnerId}-${a.kind}" ${p.ok ? '' : 'disabled'}>${esc(treatyNames[a.kind])}</button><small>${esc(a.summary)}${a.routeHint ? ' · ' + esc(a.routeHint) : ''}${coBtn}</small></div>`;
     })
     .join('');
 
@@ -560,8 +631,12 @@ function openDiplomacyCard(partnerId: number, focusRegionId?: number) {
       `<div class="diplomacy-list">${actionButtons}</div>` +
       `<div class="actions">` +
       `<button type="button" data-do="dip-gift-${partnerId}" ${giftPreview.ok ? '' : 'disabled'} title="${esc(giftPreview.message)}">赠 25 金修好</button>` +
+      (subsidyPreview
+        ? `<button type="button" data-do="dip-subsidy-${partnerId}" ${subsidyPreview.ok ? '' : 'disabled'} title="${esc(subsidyPreview.message)}">资助 20金×4季</button>`
+        : '') +
+      (allyContract ? `<button type="button" data-do="dip-dissolve-${partnerId}">和平协商解盟</button>` : '') +
       (contracts.length
-        ? `<button type="button" data-do="dip-break-${partnerId}" ${breakPreview.ok ? '' : 'disabled'} title="${esc(breakPreview.message)}">解除条约</button>`
+        ? `<button type="button" data-do="dip-break-${partnerId}" ${breakPreview.ok ? '' : 'disabled'} title="${esc(breakPreview.message)}">强行解约</button>`
         : `<button type="button" class="danger" data-do="dip-declare-${partnerId}" ${declarePreview.ok ? '' : 'disabled'} title="${esc(declarePreview.message)}">正式宣战</button>`) +
       (canDirectAttack
         ? `<button type="button" class="danger" data-do="dip-attack-${partnerId}-${focusRegionId}">宣战并出征${esc(g.world.regions[focusRegionId].name)}</button>`
@@ -774,7 +849,13 @@ function renderDock() {
         `<div class="actions quick-actions">${quickBtn('赈济本区(30粮)', 'quick-relief', reliefPreview)}${quickBtn('募兵 40', 'quick-recruit', recruitPreview)}${button('调粮至此', 'quick-transfer-to')}${button('从本区调出', 'quick-transfer-from')}${button('营建本区', 'go-local')}${ownArmies.map((a) => button('第' + (a.id + 1) + '军选点行军', 'target-army-' + a.id) + (a.target !== null ? button((a.movedSteps ?? 0) > 0 ? '驻防' : '撤令', ((a.movedSteps ?? 0) > 0 ? 'defend-army-' : 'cancel-pending-') + a.id) : '')).join('')}</div>`
       : `<div class="actions">${button('打开国书 · 与' + c.name + '交涉', 'open-diplomacy-' + c.id, 'primary')}${button('进入外交总览', 'go-diplomacy')}</div>`;
 
-  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''}${p.cityTier ? ' · 府城' : ''}${p.retainedTax ? ' · 留税守边' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll"><div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax + ' 级 · ' + (p.tax >= 0 ? '省级特例' : g.nations[r.owner].areaTaxes?.[r.macro] !== undefined ? '大区方针' : '全国方针'))}</div>${fieldNotes.length ? '<div class="field-notes">' + fieldNotes.join('<br>') + '</div>' : ''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}　关城 ${p.buildings.fort ?? 0}　驿站 ${p.buildings.post ?? 0}${bImpact ? '<br>' + esc(bImpact) : ''}</p>${access.blocks
+  const subvertWarnBanner =
+    r.owner === g.player && p.buildingLog?.subvertWarned
+      ? `<div class="warn-banner"><b>⚠ 细作预警：</b>外使潜图${esc(r.name)}！${button('查访反制(25金)', 'quick-counter-' + selected, 'danger')}</div>`
+      : '';
+  const tierText = cityTierName(g, selected);
+  const sealBadge = p.citySeal ? ` · <span class="seal-badge">${esc(CITY_SEALS[p.citySeal].name)}印</span>` : '';
+  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''} · ${esc(tierText)}${sealBadge}${p.retainedTax ? ' · 留税守边' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll">${subvertWarnBanner}<div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax + ' 级 · ' + (p.tax >= 0 ? '省级特例' : g.nations[r.owner].areaTaxes?.[r.macro] !== undefined ? '大区方针' : '全国方针'))}</div>${fieldNotes.length ? '<div class="field-notes">' + fieldNotes.join('<br>') + '</div>' : ''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}　关城 ${p.buildings.fort ?? 0}　驿站 ${p.buildings.post ?? 0}　农庄 ${p.buildings.farm ?? 0}　兵营 ${p.buildings.barracks ?? 0}　行人馆 ${p.buildings.embassy ?? 0}${bImpact ? '<br>' + esc(bImpact) : ''}</p>${access.blocks
     .filter((id) => id !== selected)
     .slice(0, 3)
     .map((id) => button('定位阻断 · ' + g.world.regions[id].name, 'loc-' + id))
@@ -956,7 +1037,7 @@ function renderPanel() {
   }
   const sections: Record<string, GovernmentSection[]> = {
     政务: ['治理', '工程', '赈济'],
-    外交: ['条约', '贸易'],
+    外交: ['条约', '谋略', '贸易'],
     军务: ['军团'],
     学府: ['科技', '人才'],
   };
@@ -1079,8 +1160,16 @@ function pause() {
     older = savedGames().previous;
   } catch {}
   const freeGame = !game.story && !game.challengeId;
+  const others = game.world.countries.filter((c) => c.id !== game!.player && game!.world.regions.some((r) => r.owner === c.id));
+  const pausedOverrides = others.filter((c) => game!.nations[c.id]?.leader?.difficulty);
+  const overrideChipHtml = pausedOverrides
+    .map((c) => {
+      const d = game!.nations[c.id].leader!.difficulty!;
+      return `<span class="setup-chip">${esc(c.name)} · ${esc(difficultyNames[d])}<button type="button" data-do="pause-rm-override-${c.id}" aria-label="清除${esc(c.name)}难度覆写">×</button></span>`;
+    })
+    .join('');
   const diffSection = freeGame
-    ? `<div class="card"><label>全体对手强度（下一规划轮生效）<select id="pause-diff">${opts(Object.entries(difficultyNames), game.aiDifficulty ?? 'normal')}</select></label><div class="actions">${button('应用强度', 'apply-pause-diff')}${button('清除国别覆写', 'clear-pause-overrides')}</div></div>`
+    ? `<div class="card"><label>全体对手强度（下一规划轮生效）<select id="pause-diff">${opts(Object.entries(difficultyNames), game.aiDifficulty ?? 'normal')}</select></label><div class="actions">${button('应用全局强度', 'apply-pause-diff')}${pausedOverrides.length ? button('清除全部单国覆写', 'clear-pause-overrides') : ''}</div>${others.length ? `<details><summary>单独调整某国 AI 难度（已设 ${pausedOverrides.length} 国）</summary>${overrideChipHtml ? `<div class="actions">${overrideChipHtml}</div>` : ''}<div class="grid"><label>目标国家<select id="pause-override-nation">${opts(others.map((c) => [c.id, c.name]))}</select></label><label>该国强度<select id="pause-override-level">${opts(Object.entries(difficultyNames), game.aiDifficulty ?? 'normal')}</select></label></div><div class="actions">${button('设为该国强度', 'apply-pause-nation-diff')}</div></details>` : ''}</div>`
     : '';
   dialog(
     '暂停推演',
@@ -1278,7 +1367,15 @@ document.addEventListener('click', (e) => {
     );
     return;
   }
+  const syncSetupOpen = () => {
+    const d1 = panel.querySelector<HTMLDetailsElement>('[data-setup-box="diff"]');
+    const d2 = panel.querySelector<HTMLDetailsElement>('[data-setup-box="dip"]');
+    if (d1) setupDiffOpen = d1.open;
+    if (d2) setupDipOpen = d2.open;
+  };
   if (id === 'set-override') {
+    syncSetupOpen();
+    setupDiffOpen = true;
     const nid = Number($<HTMLSelectElement>('override-nation')?.value);
     const lvl = $<HTMLSelectElement>('override-level')?.value as Difficulty;
     if (Number.isInteger(nid) && nid !== player) {
@@ -1288,19 +1385,77 @@ document.addEventListener('click', (e) => {
     }
     return;
   }
+  if (id.startsWith('rm-override-')) {
+    syncSetupOpen();
+    setupDiffOpen = true;
+    const nid = Number(id.slice(12));
+    delete difficultyOverrides[nid];
+    drawSetup();
+    toast('已移除 ' + (world.countries[nid]?.name ?? '该国') + ' 单独难度设置');
+    return;
+  }
   if (id === 'clear-overrides') {
+    syncSetupOpen();
+    setupDiffOpen = true;
     difficultyOverrides = {};
     drawSetup();
     toast('已清除全部国别难度覆写');
     return;
   }
+  if (id === 'set-preset-rel') {
+    syncSetupOpen();
+    setupDipOpen = true;
+    const nid = Number($<HTMLSelectElement>('preset-rel-nation')?.value);
+    const rel = $<HTMLSelectElement>('preset-rel-kind')?.value as InitialRelation;
+    if (Number.isInteger(nid) && nid !== player && ['alliance', 'trade', 'marriage', 'rival'].includes(rel)) {
+      if (rel === 'marriage') {
+        for (const [k, v] of Object.entries(initialRelations)) if (v === 'marriage') delete initialRelations[+k];
+      }
+      initialRelations[nid] = rel;
+      drawSetup();
+      toast('已预设 ' + world.countries[nid].name + ' 开局关系');
+    }
+    return;
+  }
+  if (id.startsWith('rm-rel-')) {
+    syncSetupOpen();
+    setupDipOpen = true;
+    const nid = Number(id.slice(7));
+    delete initialRelations[nid];
+    drawSetup();
+    toast('已移除 ' + (world.countries[nid]?.name ?? '该国') + ' 开局关系预设');
+    return;
+  }
+  if (id === 'clear-preset-rels') {
+    syncSetupOpen();
+    setupDipOpen = true;
+    initialRelations = {};
+    drawSetup();
+    toast('已清除全部开局关系预设');
+    return;
+  }
   if (id === 'apply-pause-diff' && game) {
     const lvl = $<HTMLSelectElement>('pause-diff')?.value as Difficulty;
     perform({ type: 'setDifficulty', difficulty: lvl });
+    pause();
+    return;
+  }
+  if (id === 'apply-pause-nation-diff' && game) {
+    const nid = Number($<HTMLSelectElement>('pause-override-nation')?.value);
+    const lvl = $<HTMLSelectElement>('pause-override-level')?.value as Difficulty;
+    if (Number.isInteger(nid)) perform({ type: 'setDifficulty', difficulty: lvl, nation: nid });
+    pause();
+    return;
+  }
+  if (id.startsWith('pause-rm-override-') && game) {
+    const nid = Number(id.slice(18));
+    perform({ type: 'setDifficulty', difficulty: game.aiDifficulty ?? 'normal', nation: nid, clear: true });
+    pause();
     return;
   }
   if (id === 'clear-pause-overrides' && game) {
     perform({ type: 'setDifficulty', difficulty: game.aiDifficulty ?? 'normal', nation: 'clearAll' });
+    pause();
     return;
   }
   if (id === 'start-game') {
@@ -1458,12 +1613,40 @@ document.addEventListener('click', (e) => {
     openDiplomacyCard(pid, selected >= 0 ? selected : undefined);
     return;
   }
-  if (id.startsWith('dip-treaty-')) {
+  if (id.startsWith('dip-treaty-') && game) {
     const parts = id.split('-');
     const partner = Number(parts[2]),
-      kindVal = parts[3] as 'trade' | 'passage' | 'alliance' | 'truce' | 'peace';
+      kindVal = parts[3] as Pact;
+    const against = kindVal === 'coalition' ? coalitionTargets(game, game.player)[0]?.nation : undefined;
     closeDialog();
-    perform({ type: 'treaty', partner, kind: kindVal });
+    perform({ type: 'treaty', partner, kind: kindVal, ...(against !== undefined ? { against } : {}) });
+    return;
+  }
+  if (id.startsWith('dip-counter-') && game) {
+    const parts = id.split('-');
+    const partner = Number(parts[2]),
+      kindVal = parts[3] as Pact,
+      indemnity = Number(parts[4]);
+    const against = kindVal === 'coalition' ? coalitionTargets(game, game.player)[0]?.nation : undefined;
+    closeDialog();
+    perform({ type: 'treaty', partner, kind: kindVal, indemnity, ...(against !== undefined ? { against } : {}) });
+    return;
+  }
+  if (id.startsWith('dip-dissolve-')) {
+    const partner = Number(id.slice(13));
+    closeDialog();
+    perform({ type: 'dissolveAlliance', partner });
+    return;
+  }
+  if (id.startsWith('dip-subsidy-')) {
+    const partner = Number(id.slice(12));
+    closeDialog();
+    perform({ type: 'subsidy', partner, amount: 20, seasons: 4 });
+    return;
+  }
+  if (id.startsWith('quick-counter-')) {
+    const rid = Number(id.slice(14));
+    perform({ type: 'counterSubvert', region: rid });
     return;
   }
   if (id.startsWith('dip-gift-')) {

@@ -1,6 +1,11 @@
 // Orders from the government systems are previewed and committed through the rules API.
 import {
   atWar,
+  checkCityUpgrade,
+  CITY_SEALS,
+  CITY_TIERS,
+  cityTierName,
+  coalitionTargets,
   difficultyNames,
   effectiveDifficulty,
   ensureLeaders,
@@ -10,6 +15,7 @@ import {
   provinceFood,
   researchItems,
   researchEffects,
+  seat,
   tradeUnitPrice,
   traitDescription,
   treatyNames,
@@ -21,6 +27,7 @@ import {
   type Action,
   type Pact,
   type Building,
+  type CitySeal,
   type Focus,
   type Resource,
 } from './rules.js';
@@ -33,6 +40,7 @@ export type GovernmentSection =
   | '工程'
   | '赈济'
   | '条约'
+  | '谋略'
   | '贸易'
   | '军团'
   | '科技'
@@ -67,6 +75,9 @@ const construction: Record<Building, string> = {
   levee: '堤防（拦洪峰保河田，45金18物）',
   fort: '关城（守城+12，守军+8%，35金45物）',
   post: '驿站（+1金+25仓容，邻省余粮调拨，30金35物）',
+  farm: '农庄（产粮基数 +8%/级，35金20物，村镇起）',
+  barracks: '兵营（募兵省金 8%/级，40金30物，县城起）',
+  embassy: '行人馆（反策反+6，接触+4，40金20物，重镇起）',
 };
 const focuses: Record<Focus, string> = {
   civil: '民政',
@@ -231,13 +242,43 @@ export function renderGovernment(
         ? `<div class="card"><h3>${esc(regions[local].name)}工程实绩</h3><p>${esc(logLines.join('；'))}</p></div>`
         : '');
     if (local !== undefined) {
+      const lp = g.provinces[local];
+      const tierCheck = checkCityUpgrade(g, g.player, local);
+      const sealOpts: Pair[] = (Object.keys(CITY_SEALS) as CitySeal[]).map((k) => [
+        k,
+        `${CITY_SEALS[k].name}${tierCheck.sealProgress[k].ready ? '（已达标）' : `（${tierCheck.sealProgress[k].progress}）`}`,
+      ]);
       html += form(
-        '晋升府城',
-        select('拟升重镇', 'region', mine, local) +
-          '<p class="hint">需二类工程总计 ≥3 级、民心 ≥62，耗 80 金 35 物，工期 2 季。</p>',
+        '城池晋级与名城立传',
+        select(
+          '拟升城池',
+          'region',
+          mine.map(([id, name]) => [id, `${name} · ${cityTierName(g, +id)}`]),
+          local,
+        ) +
+          '<div data-city-status></div>' +
+          `<div data-seal-field${tierCheck.nextTier === 6 ? '' : ' hidden'}>${select('授印方向', 'seal', sealOpts, tierCheck.eligibleSeals[0] ?? 'granary')}</div>` +
+          (lp?.citySeal
+            ? `<p class="hint">已获名城印：「${esc(CITY_SEALS[lp.citySeal].name)}」· ${esc(CITY_SEALS[lp.citySeal].bonus)}</p>`
+            : '') +
+          `<details class="card"><summary>七阶城级与四项名城事功说明</summary><div class="small">${CITY_TIERS.slice(1)
+            .map((t) => `<p><b>${t.name}</b>：${esc(t.requirementText)}（${t.gold}金${t.goods}物/${t.seasons}季）→ ${esc(t.unlockText)}</p>`)
+            .join('')}<hr>${(Object.keys(CITY_SEALS) as CitySeal[])
+            .map((k) => `<p><b>${CITY_SEALS[k].name}</b>：${esc(CITY_SEALS[k].req)} → ${esc(CITY_SEALS[k].bonus)}</p>`)
+            .join('')}</div></details>`,
         'upgradeCity',
-        '核准升府',
+        '核准晋级',
       );
+      const capitalsEligible = own.filter((r) => (g.provinces[r.id].cityTier ?? 0) >= 5 && r.id !== g.world.countries[g.player].capital);
+      if (capitalsEligible.length) {
+        html += form(
+          '请迁国都（100 金）',
+          select('拟迁新都（须已升至都会）', 'region', capitalsEligible.map((r) => [r.id, r.name]), capitalsEligible[0].id) +
+            '<p class="hint">迁都后以新都重定京畿粮道与常平补给起点。</p>',
+          'relocateCapital',
+          '诏准迁都',
+        );
+      }
     }
   }
   if (section === '赈济') {
@@ -283,19 +324,24 @@ export function renderGovernment(
       v,
       name + ' · ' + diplomaticStatus(g, g.player, +v) + ' · 关系 ' + n.relations[+v],
     ]);
+    const cTargets = coalitionTargets(g, g.player);
+    const againstOpts: Pair[] = cTargets.length
+      ? cTargets.map((t) => [t.nation, `${t.name}（近夺 ${t.captures} 省 · 占 ${t.land} 区）`])
+      : [[-1, '暂无急剧扩张强国（近8季未净夺≥3省）']];
     html =
       '<p class="hint">本国国风：' +
       esc(traitDescription(g, g.player)) +
       '　信誉 ' +
       reputation(n) +
-      '。停战期满恢复交战，和谈直接结束战争。赠礼仅增关系，能否签约另依国书分析。</p>';
+      '。停战期满恢复交战，和谈直接结束战争；和亲互不侵犯 12 季，合纵协防扩张强国，附庸每季纳一成半税入。</p>';
     html += form(
       '外交提案',
       select('对方国家', 'partner', partners, partner) +
         select('提案', 'kind', Object.entries(treatyNames), 'trade') +
+        `<div data-against-field hidden>${select('合纵针对强国', 'against', againstOpts, againstOpts[0][0])}</div>` +
         '<div data-diplomacy-analysis class="hint"></div>' +
+        number('附赠礼金 / 和谈赔款（金，0 为无）', 'indemnity', 0, 0) +
         '<div data-peace-terms hidden>' +
-        number('向对方赔款（金）', 'indemnity', 0, 0) +
         select('割让沿边省区', 'cede', [[-1, '不割地'], ...mine], -1) +
         '</div>',
       'treaty',
@@ -315,11 +361,12 @@ export function renderGovernment(
       '遣使致礼',
     );
     html += form(
-      '战和决断',
+      '战和与解盟决断',
       select('对方国家', 'partner', partners, partner) +
         select('国书', 'decision', [
           ['declare', '宣战'],
-          ['breakPact', '解除双方条约'],
+          ['dissolveAlliance', '和平协商解盟（不损信誉）'],
+          ['breakPact', '强行毁约（损信誉）'],
         ]),
       'foreign-policy',
       '签发国书',
@@ -341,9 +388,95 @@ export function renderGovernment(
         .filter((t) => t.a === g.player || t.b === g.player)
         .map(
           (t) =>
-            `<div class="reportline">${esc(countries[t.a === g.player ? t.b : t.a].name)}　${esc(treatyNames[t.kind])}　余 ${t.remaining} 季${t.kind === 'truce' ? '（期满恢复交战）' : t.kind === 'peace' ? '（和约保护期）' : ''}</div>`,
+            `<div class="reportline">${esc(countries[t.a === g.player ? t.b : t.a].name)}　${esc(treatyNames[t.kind])}${t.kind === 'coalition' && t.against !== undefined ? `（防${esc(countries[t.against]?.name ?? '')}）` : ''}${t.kind === 'vassal' ? ((t.lord ?? t.a) === g.player ? '（向我朝贡）' : '（我为附庸）') : ''}　余 ${t.remaining} 季${t.dissolving ? '（已协商下季解盟）' : t.kind === 'truce' ? '（期满恢复交战）' : t.kind === 'peace' ? '（和约保护期）' : ''}</div>`,
         )
         .join('');
+  }
+  if (section === '谋略') {
+    const partners: Pair[] = foreign.map(([v, name]) => [
+      v,
+      `${name} · ${diplomaticStatus(g, g.player, +v)} · 关系 ${n.relations[+v]}`,
+    ]);
+    const idleTalents: Pair[] = n.talents
+      .filter((t) => t.role === 'idle')
+      .map((t) => [t.id, `${t.name}（${t.focus === 'civil' ? '民政' : t.focus === 'science' ? '学术' : '军务'} · 才${t.skill}）`]);
+    const talentOpts: Pair[] = idleTalents.length ? idleTalents : [[-1, '暂无闲置候任人才（请在学府卸任或培养）']];
+    const borderEnemyCities: Pair[] = regions
+      .filter((r) => {
+        if (r.owner === g.player || seat(g, r.owner) === r.id || countries[r.owner].capital === r.id) return false;
+        return r.neighbors.some((nb) => regions[nb].owner === g.player);
+      })
+      .map((r) => [r.id, `${countries[r.owner].name} · ${r.name}（民心 ${g.provinces[r.id].morale}）`]);
+    const subvertOpts: Pair[] = borderEnemyCities.length ? borderEnemyCities : [[-1, '暂无接壤的敌方非首府边城']];
+    const warnedRegions = own.filter((r) => g.provinces[r.id].buildingLog?.subvertWarned);
+    const activeSubs = (g.subsidies ?? []).filter((s) => s.from === g.player || s.to === g.player);
+    const myOps = (g.operations ?? []).filter((o) => o.actor === g.player);
+
+    html = '';
+    if (warnedRegions.length) {
+      html += `<div class="card warn-banner"><b>⚠ 细作预警</b><p>发现外使潜图：${warnedRegions.map((r) => esc(r.name)).join('、')}，请尽速在此「查访反制（25 金）」防失城。</p></div>`;
+    }
+    html += form(
+      '持续资助盟友 / 友邦',
+      select('受援国家', 'partner', partners, partner) +
+        '<div class="grid">' +
+        number('每季资助（10–100 金）', 'amount', 20, 10, 100) +
+        number('期限（2–8 季）', 'seasons', 4, 2, 8) +
+        '</div>',
+      'subsidy',
+      '设立资助',
+    );
+    if (activeSubs.length) {
+      html +=
+        '<h3>生效中的资助</h3>' +
+        activeSubs
+          .map(
+            (s) =>
+              `<div class="card"><p>${esc(countries[s.from].name)} → ${esc(countries[s.to].name)} · 每季 ${s.amount} 金 · 余 ${s.remaining} 季</p>${s.from === g.player ? `<button type="button" data-cancel-subsidy="${esc(s.id)}">终止资助</button>` : ''}</div>`,
+          )
+          .join('');
+    }
+    html += form(
+      '外使离间（30 金 · 2 季）',
+      select('目标国甲', 'partner', partners, partner) +
+        select('目标国乙', 'third', partners, partners[1]?.[0] ?? partner) +
+        select('派遣闲才', 'talent', talentOpts, talentOpts[0][0]),
+      'sowDiscord',
+      '密派离间',
+    );
+    html += form(
+      '策反接壤边城（60 金 · 3 季）',
+      select('目标非首府边城', 'region', subvertOpts, subvertOpts[0][0]) +
+        select('派遣密使', 'talent', talentOpts, talentOpts[0][0]) +
+        '<p class="hint">需接壤且非对方都城；第 2 季末将显露预警供守方反制，非一击盲转。</p>',
+      'subvert',
+      '密遣策反',
+    );
+    html += form(
+      '查访反制（25 金）',
+      select(
+        '巡防省区',
+        'region',
+        mine.map(([id, name]) => [id, name + (g.provinces[+id].buildingLog?.subvertWarned ? '〔⚠ 有预警〕' : '')]),
+        warnedRegions[0]?.id ?? local,
+      ),
+      'counterSubvert',
+      '查访拿捕',
+    );
+    if (myOps.length) {
+      html +=
+        '<h3>在途外派谋略</h3>' +
+        myOps
+          .map((o) => {
+            const env = n.talents.find((t) => t.id === o.talentId);
+            const desc =
+              o.kind === 'sowDiscord'
+                ? `离间 ${countries[o.targetNation]?.name ?? ''} 与 ${countries[o.thirdNation ?? 0]?.name ?? ''}`
+                : `策反 ${regions[o.targetRegion ?? 0]?.name ?? ''}${o.warned ? '（守方已得预警）' : ''}`;
+            return `<div class="card"><p><b>${esc(env?.name ?? '使节')}</b> · ${esc(desc)} · 余 ${o.remaining} 季</p><button type="button" data-cancel-op="${esc(o.id)}">召回并中止（不退费）</button></div>`;
+          })
+          .join('');
+    }
   }
   if (section === '贸易') {
     html = form(
@@ -507,6 +640,10 @@ export function renderGovernment(
     btn.onclick = () => run({ type: 'cancelOrder', army: Number(btn.dataset.cancelArmy) });
   for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-defend-army]'))
     btn.onclick = () => run({ type: 'defend', army: Number(btn.dataset.defendArmy) });
+  for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-cancel-subsidy]'))
+    btn.onclick = () => run({ type: 'cancelSubsidy', id: btn.dataset.cancelSubsidy! });
+  for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-cancel-op]'))
+    btn.onclick = () => run({ type: 'cancelOperation', id: btn.dataset.cancelOp! });
 
   function command(f: HTMLFormElement): Action | undefined {
     const data = new FormData(f),
@@ -532,7 +669,15 @@ export function renderGovernment(
       case 'frontierRetention':
         return { type: 'frontierRetention', region: num('region'), grant: s('grant') === 'true' };
       case 'upgradeCity':
-        return { type: 'upgradeCity', region: num('region') };
+        return {
+          type: 'upgradeCity',
+          region: num('region'),
+          ...(checkCityUpgrade(g, g.player, num('region')).nextTier === 6 && s('seal')
+            ? { seal: s('seal') as CitySeal }
+            : {}),
+        };
+      case 'relocateCapital':
+        return { type: 'relocateCapital', region: num('region') };
       case 'build':
         return {
           type: 'build',
@@ -549,7 +694,10 @@ export function renderGovernment(
           amount: num('amount'),
         };
       case 'foreign-policy':
-        return { type: s('decision') === 'declare' ? 'declare' : 'breakPact', partner: num('partner') };
+        return {
+          type: s('decision') === 'declare' ? 'declare' : s('decision') === 'dissolveAlliance' ? 'dissolveAlliance' : 'breakPact',
+          partner: num('partner'),
+        };
       case 'gift':
         return {
           type: 'gift',
@@ -559,14 +707,26 @@ export function renderGovernment(
         };
       case 'treaty': {
         const kind = s('kind') as Pact,
-          cede = num('cede');
+          cede = num('cede'),
+          indemnity = num('indemnity'),
+          against = num('against');
         return {
           type: 'treaty',
           kind,
           partner: num('partner'),
-          ...(kind === 'peace' ? { indemnity: num('indemnity'), ...(cede >= 0 ? { cede } : {}) } : {}),
+          ...(indemnity > 0 ? { indemnity } : {}),
+          ...(kind === 'coalition' && against >= 0 ? { against } : {}),
+          ...(kind === 'peace' ? { indemnity, ...(cede >= 0 ? { cede } : {}) } : {}),
         };
       }
+      case 'subsidy':
+        return { type: 'subsidy', partner: num('partner'), amount: num('amount'), seasons: num('seasons') };
+      case 'sowDiscord':
+        return { type: 'sowDiscord', partner: num('partner'), third: num('third'), talent: num('talent') };
+      case 'subvert':
+        return { type: 'subvert', region: num('region'), talent: num('talent') };
+      case 'counterSubvert':
+        return { type: 'counterSubvert', region: num('region') };
       case 'trade':
         return {
           type: 'trade',
@@ -600,6 +760,8 @@ export function renderGovernment(
     if (!a) return;
     const peaceTerms = f.querySelector<HTMLElement>('[data-peace-terms]');
     if (peaceTerms) peaceTerms.hidden = !(a.type === 'treaty' && a.kind === 'peace');
+    const againstField = f.querySelector<HTMLElement>('[data-against-field]');
+    if (againstField) againstField.hidden = !(a.type === 'treaty' && a.kind === 'coalition');
     if (f.dataset.form === 'army') {
       const target = f.querySelector('[name="target"]')?.closest('label');
       if (target) target.hidden = a.type !== 'move';
@@ -608,10 +770,22 @@ export function renderGovernment(
       const worth = f.querySelector<HTMLElement>('[data-build-worth]');
       if (worth) worth.textContent = previewBuildingImpact(g, g.player, a.region, a.building).worth;
     }
+    if (a.type === 'upgradeCity') {
+      const statusEl = f.querySelector<HTMLElement>('[data-city-status]');
+      const sealField = f.querySelector<HTMLElement>('[data-seal-field]');
+      const info = checkCityUpgrade(g, g.player, a.region, a.seal);
+      if (sealField) sealField.hidden = info.nextTier !== 6;
+      if (statusEl) {
+        const listHtml = info.items
+          .map((item) => `<li class="${item.met ? 'met' : 'unmet'}">${item.met ? '✓' : '✗'} ${esc(item.label)}</li>`)
+          .join('');
+        statusEl.innerHTML = `<p><b>当前：${esc(cityTierName(g, a.region))}（第 ${info.currentTier + 1}/7 阶）</b>${info.currentTier < 6 ? ` → 拟升 <b>${esc(info.nextName)}</b>` : ''}</p><ul class="tier-checklist">${listHtml}</ul>${info.currentTier < 6 ? `<p class="hint">完工后：${esc(CITY_TIERS[info.nextTier].unlockText)}</p>` : ''}`;
+      }
+    }
     if (a.type === 'treaty') {
       const box = f.querySelector<HTMLElement>('[data-diplomacy-analysis]');
       if (box) {
-        const info = analyzeDiplomacy(g, g.player, a.partner, a.kind, selected >= 0 ? selected : undefined);
+        const info = analyzeDiplomacy(g, g.player, a.partner, a.kind, selected >= 0 ? selected : undefined, a.against);
         box.textContent = `${info.summary}${info.routeHint ? '｜' + info.routeHint : ''}`;
       }
     }

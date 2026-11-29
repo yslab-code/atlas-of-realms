@@ -142,6 +142,8 @@ export function createChallenge(id: ChallengeId, seed = 501): Game {
   w.regions[0].name = '河阳重镇';
   w.regions[1].name = '青田';
   const g = createGame(w, { player: 0, playstyle: 'challenge', challenge: id, disaster: 0 });
+  g.provinces[0].cityTier = 3;
+  g.provinces[0].deeds = { stableHistory: [1, 1, 1], reliefSeasons: 0, tradeSeasons: 0, defenseSeasons: 0, garrisonStreak: 0, schoolSeasons: 0 };
   g.provinces[0].buildings.warehouse = 2;
   g.provinces[0].buildings.market = 1;
   g.provinces[0].morale = 68;
@@ -193,7 +195,7 @@ export function challengeObjectives(g: Game): Objective[] {
   // challenge_prefecture
   const town = meta.town ?? 0,
     neighbor = meta.neighbor ?? 1;
-  const upgraded = Number((g.provinces[town]?.cityTier ?? 0) >= 1);
+  const upgraded = Number((g.provinces[town]?.cityTier ?? 0) >= 4);
   const season = (g.turn - 1) % 4;
   const winterReady = Number(
     upgraded &&
@@ -260,7 +262,7 @@ export function advanceChallenge(g: Game): void {
       neighbor = meta.neighbor ?? 1;
     const season = (g.turn - 1) % 4;
     if (
-      (g.provinces[town]?.cityTier ?? 0) >= 1 &&
+      (g.provinces[town]?.cityTier ?? 0) >= 4 &&
       season === 3 &&
       g.provinces[town].food >= 10 &&
       g.provinces[neighbor].food >= 10 &&

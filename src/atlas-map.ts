@@ -1066,6 +1066,31 @@ export class AtlasMap {
 
     if (g) {
       const visible = (xx: number, yy: number) => xx >= -12 && xx <= w + 12 && yy >= 0 && yy <= h;
+      const sealGlyph: Record<string, string> = { granary: '粮', commerce: '商', bastion: '关', academy: '文' };
+      for (const r of world.regions) {
+        const p = g.provinces[r.id];
+        const tier = p?.cityTier ?? 0;
+        if (tier < 4) continue;
+        const xx = sx(r),
+          yy = sy(r);
+        if (!visible(xx, yy)) continue;
+        if (tier >= 6 && p.citySeal) {
+          c.fillStyle = '#9b3328';
+          c.fillRect(xx - 15, yy - 6, 11, 11);
+          c.strokeStyle = '#f5e4b8';
+          c.lineWidth = 0.8;
+          c.strokeRect(xx - 15, yy - 6, 11, 11);
+          c.fillStyle = '#fff5dc';
+          c.font = '700 8px "Noto Serif CJK SC", SimSun, serif';
+          c.textAlign = 'center';
+          c.fillText(sealGlyph[p.citySeal] ?? '名', xx - 9.5, yy + 2.5);
+        } else if (this.scale >= 1.9 && !capitals.has(r.id)) {
+          c.fillStyle = tier >= 5 ? '#c89b3c' : '#7b6440';
+          c.beginPath();
+          c.arc(xx - 9, yy, tier >= 5 ? 3 : 2.3, 0, Math.PI * 2);
+          c.fill();
+        }
+      }
       for (const id of landmarks) {
         const r = world.regions[id];
         if (!r) continue;

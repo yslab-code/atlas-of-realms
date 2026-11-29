@@ -911,3 +911,56 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
     padding: .55rem .75rem;
   }
 }
+.setup-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .32rem;
+  background: #eae4ce;
+  border: 1px solid #b5a77c;
+  border-radius: 5px;
+  padding: .15rem .4rem;
+  font-size: .78rem;
+}
+.setup-chip button {
+  min-height: 22px;
+  min-width: 22px;
+  padding: 0 .28rem;
+  line-height: 1;
+  font-size: .82rem;
+}
+.seal-badge {
+  display: inline-block;
+  background: #9b3328;
+  color: #fff5dc;
+  border-radius: 3px;
+  padding: .03rem .32rem;
+  font-size: .72rem;
+  vertical-align: middle;
+}
+.warn-banner {
+  background: #fdeae4;
+  border: 1px solid #b94a3b;
+  border-left: 4px solid #963327;
+  padding: .42rem .55rem;
+  border-radius: 4px;
+  margin-bottom: .5rem;
+  font-size: .82rem;
+}
+.tier-checklist {
+  margin: .3rem 0 .4rem;
+  padding-left: 1rem;
+  font-size: .8rem;
+  line-height: 1.5;
+}
+.tier-checklist .met {
+  color: #27583a;
+}
+.tier-checklist .unmet {
+  color: #963e31;
+}
+.counter-btn {
+  margin-top: .25rem;
+  padding: .18rem .45rem !important;
+  min-height: 28px !important;
+  font-size: .76rem !important;
+}

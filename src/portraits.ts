@@ -12,11 +12,12 @@ import { esc, opts } from './ui-parts.js';
 
 const originals = ['赵胜', '虞卿', '廉颇', '费祎', '谯周', '姜维'];
 const discipline = { civil: '民政', science: '学术', military: '军务' };
-const position = {
+const position: Record<Role, string> = {
   idle: '待任',
   governor: '地方官',
   scholar: '学者',
   general: '将领',
+  envoy: '使节',
 };
 
 function plate(g: Game, t: Talent) {
@@ -42,6 +43,8 @@ function post(g: Game, t: Talent) {
     return position[t.role] + ' · ' + (g.world.regions[t.target]?.name ?? '');
   if (t.role === 'general')
     return position[t.role] + ' · 第 ' + (t.target + 1) + ' 军';
+  if (t.role === 'envoy')
+    return position[t.role] + ' · 外派谋略中';
   return position[t.role];
 }
 export function talentRoster(g: Game) {
@@ -64,7 +67,7 @@ export function talentDossier(g: Game, t: Talent, selected: number) {
       : t.focus === 'science'
         ? 'scholar'
         : 'governor';
-  const role: Role = t.role === 'idle' ? natural : t.role;
+  const role: Role = t.role === 'idle' || t.role === 'envoy' ? natural : t.role;
   const target =
     t.role === 'governor'
       ? t.target
