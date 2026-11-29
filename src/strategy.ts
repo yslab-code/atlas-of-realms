@@ -1,4 +1,4 @@
-import { atWar, coalitionTargets, personality, reputation } from './diplomacy.js';
+import { atWar, coalitionTargets, personality, reputation, warScore } from './diplomacy.js';
 import {
   effectiveDifficulty,
   ensureLeaders,
@@ -307,6 +307,16 @@ export function planDiplomacy(g: Game, id: number) {
       if (owner !== id && seat(g, owner) >= 0) neighbors.add(owner);
     }
   }
+  if ((diff === 'hard' || diff === 'expert') && (g.turn + id) % 6 === 0) {
+    const wonWar = (g.wars ?? []).find(
+      (w) => (w.a === id || w.b === id) && g.turn - w.since >= 10 && warScore(g, id, w.a === id ? w.b : w.a) >= 28,
+    );
+    if (wonWar) {
+      const enemy = wonWar.a === id ? wonWar.b : wonWar.a;
+      const askGold = Math.min(80, Math.floor(g.nations[enemy].gold * 0.4));
+      if (askGold >= 25 && n.gold >= 20 && order(g, { type: 'treaty', partner: enemy, kind: 'peace', demandGold: askGold }, id).ok) return;
+    }
+  }
   const candidates = [...neighbors].filter((other) => !atWar(g, id, other));
   if (!candidates.length) return;
 
@@ -525,6 +535,11 @@ export function planFront(g: Game, id: number) {
     const required = front.resistance * mult;
 
     if (army.troops < required) {
+      if ((diff === 'hard' || diff === 'expert') && front.distance === 1 && atWar(g, id, front.host) &&
+          (g.provinces[front.target].buildings.fort ?? 0) >= 2 && (g.provinces[front.target].siegeDamage ?? 0) < 2 &&
+          army.troops >= Math.max(20, Math.ceil(obs.provinceTroops[front.target] / 2)) && n.grain >= 20) {
+        if (order(g, { type: 'siege', army: army.id, target: front.target }, id).ok) continue;
+      }
       if (army.region !== front.home) {
         // Easy AI does not consolidate rear armies across provinces
         if (diff !== 'easy') {

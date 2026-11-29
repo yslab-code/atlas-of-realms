@@ -114,6 +114,41 @@ function audience(g:Game):Decision|null{
   };
  }
 
+ if(year>=5&&year%4===1){
+  const doneM=(g.mandates??[]).find(m=>m.kind==='relief_commission'&&m.status==='completed'&&!m.reviewed&&m.executorTalentId!==undefined);
+  const revExec=doneM?n.talents.find(t=>t.id===doneM.executorTalentId&&t.role==='governor'):undefined;
+  const revR=doneM?g.world.regions[doneM.regionId]:undefined;
+  if(doneM&&revExec&&revR){
+   return {
+    id:'review-'+year,
+    title:`春考 · ${revExec.name}赈济述职`,
+    text:`去年委任${revExec.name}办理${revR.name}冬赈，实送达 ${doneM.delivered} 粮；今春朝会考绩，请批示升赏。`,
+    detail:`该大区尚余协调空缺，可将${revExec.name}破格升任大区巡按（统筹全大区粮务、农税增益），或赐金加才留郡。`,
+    options:[
+     choice('promote',`晋升巡按（辖第 ${revR.macro+1} 大区）`,`${revExec.name}升为大区巡按（统筹辖区调粮，农产 +3%、税 +1），记入履历。`,{},()=>{
+      doneM.reviewed=true;
+      const oldInsp=n.talents.find(t=>t.role==='inspector'&&t.target===revR.macro);
+      if(oldInsp){oldInsp.role='idle';oldInsp.target=-1;}
+      revExec.role='inspector';revExec.target=revR.macro;
+      (revExec.deeds??=[]).push(`第${g.turn}季：因${revR.name}赈绩升任巡按`);
+      addChronicle(g,'mandate',`${revExec.name}考绩升巡按`,`春考核验${revR.name}赈务有功，晋${revExec.name}为第 ${revR.macro+1} 大区巡按。`,[revR.id]);
+     }),
+     choice('reward',`赐金升才留任`,'赐 20 金赏励，当地民心 +5，且若才能未满 5 则提升 +1。',{gold:20},()=>{
+      doneM.reviewed=true;
+      morale(g.provinces[revR.id],5);
+      if(revExec.skill<5)revExec.skill++;
+      revExec.rewardedUntil=g.turn+8;
+      (revExec.deeds??=[]).push(`第${g.turn}季：春考${revR.name}赈绩赐赏升才`);
+      addChronicle(g,'mandate',`${revExec.name}受赏留郡`,`春考赏勉${revExec.name} 20 金，${revR.name}民心大振。`,[revR.id]);
+     }),
+     choice('record','录功照常留郡','录其赈绩于官册，照常留任太守。',{},()=>{
+      doneM.reviewed=true;
+      (revExec.deeds??=[]).push(`第${g.turn}季：${revR.name}赈绩录功`);
+     })
+    ]
+   };
+  }
+ }
  if(year<3||year%3!==0)return null;
  const hungry=own.find(r=>g.provinces[r.id].food<8);
  if(hungry&&(n.shortage>0||hungry.id===capital)&&ready('shortage',6))
@@ -139,32 +174,48 @@ function audience(g:Game):Decision|null{
    `${poorProvince.name}存粮 ${pPoor.food}，本季净余 ${provinceFood(g,poorProvince.id).balance}；${frontierGuard.name}存粮 ${pFront.food}。`+
    (routeOpen?'粮道畅通，同一笔 24 粮只能先保一处。':'往'+poorProvince.name+'粮道受阻，已切为可执行替案。');
 
+  const allyDepot=own.find(r=>r.id!==poorProvince.id&&r.id!==frontierGuard.id&&supplyRoute(g,g.player,r.id,poorProvince.id).length>0&&g.provinces[r.id].food>=32);
   if(routeOpen&&canAfford){
+   const opts:Choice[]=[
+    choice('relief',`开仓赈民（${poorProvince.name}）`,`拨 24 粮交${exec?.name??'守令'}跨季办理，预计${poorProvince.name}过冬无虞（${speedText}）；边军口粮须另筹。`,{grain:24},()=>{
+     if(exec&&exec.role==='idle'){exec.role='governor';exec.target=poorProvince.id;}
+     (g.mandates??=[]).push({
+      id:`relief-${poorProvince.id}-${g.turn}`,kind:'relief_commission',title:`${poorProvince.name}奉诏赈济`,
+      sponsorTalentId:sponsor?.id,executorTalentId:exec?.id,regionId:poorProvince.id,altRegionId:frontierGuard.id,
+      quota:24,delivered:0,reservedGrain:24,startTurn:g.turn,expiresTurn:g.turn+3,status:'active',
+      summary:`已拨 24 粮，由${exec?.name??'地方官'}赴${poorProvince.name}办理`
+     });
+     addChronicle(g,'mandate',`${poorProvince.name}赈务`,
+      `${sponsor?.name??'朝廷'}主议，委${exec?.name??'守令'}拨 24 粮赈${poorProvince.name}，${frontierGuard.name}暂留旧防。`,[poorProvince.id,frontierGuard.id]);
+    }),
+    choice('army',`先保边军（${frontierGuard.name}）`,`${frontRouteOpen?'拨 24 粮充实'+frontierGuard.name+'军储（+20粮，余4留府）':'留足中央军储并稳固'+frontierGuard.name+'守备'}；${poorProvince.name}仍有缺粮风险。`,{grain:frontRouteOpen?20:0},()=>{
+     if(frontRouteOpen)pFront.food+=20;
+     else n.grain+=6;
+     morale(pFront,3);
+     addChronicle(g,'mandate',`先保${frontierGuard.name}边军`,
+      `御批先保${frontierGuard.name}军需，${poorProvince.name}未获足额赈济。`,[frontierGuard.id,poorProvince.id]);
+    })
+   ];
+   if(allyDepot){
+    opts.push(choice('dual',`两仓共济（京仓12+${allyDepot.name}12）`,`京仓出 12 粮并由${allyDepot.name}协出 12 粮共充 24 赈额，同时留足边军口粮与省仓周转。`,{grain:12},()=>{
+     g.provinces[allyDepot.id].food-=12;
+     if(exec&&exec.role==='idle'){exec.role='governor';exec.target=poorProvince.id;}
+     (g.mandates??=[]).push({
+      id:`relief-${poorProvince.id}-${g.turn}`,kind:'relief_commission',title:`${poorProvince.name}两仓合赈`,
+      sponsorTalentId:sponsor?.id,executorTalentId:exec?.id,regionId:poorProvince.id,altRegionId:allyDepot.id,
+      quota:24,delivered:0,reservedGrain:24,startTurn:g.turn,expiresTurn:g.turn+3,status:'active',
+      summary:`京仓与${allyDepot.name}共出 24 粮，由${exec?.name??'地方官'}办赈`
+     });
+     addChronicle(g,'mandate',`${poorProvince.name}两仓合赈`,
+      `京仓与${allyDepot.name}各调 12 粮协同赈济${poorProvince.name}，边防亦不失备。`,[poorProvince.id,allyDepot.id]);
+    }));
+   }
    return {
     id:'dilemma-'+year,
     title:`御前奏折 · ${poorProvince.name}与${frontierGuard.name}争粮`,
-    text:`${poorProvince.name}县令与${frontierGuard.name}守将都在等这批 24 粮，入冬前国仓只能先保一处。`,
+    text:`${poorProvince.name}县令与${frontierGuard.name}守将都在等这批 24 粮，入冬前国仓只能先保一处${allyDepot?`；${allyDepot.name}仓实可助两仓共济`:''}。`,
     detail:detailText,
-    options:[
-     choice('relief',`开仓赈民（${poorProvince.name}）`,`拨 24 粮交${exec?.name??'守令'}跨季办理，预计${poorProvince.name}过冬无虞（${speedText}）；边军口粮须另筹。`,{grain:24},()=>{
-      if(exec&&exec.role==='idle'){exec.role='governor';exec.target=poorProvince.id;}
-      (g.mandates??=[]).push({
-       id:`relief-${poorProvince.id}-${g.turn}`,kind:'relief_commission',title:`${poorProvince.name}奉诏赈济`,
-       sponsorTalentId:sponsor?.id,executorTalentId:exec?.id,regionId:poorProvince.id,altRegionId:frontierGuard.id,
-       quota:24,delivered:0,reservedGrain:24,startTurn:g.turn,expiresTurn:g.turn+3,status:'active',
-       summary:`已拨 24 粮，由${exec?.name??'地方官'}赴${poorProvince.name}办理`
-      });
-      addChronicle(g,'mandate',`${poorProvince.name}赈务`,
-       `${sponsor?.name??'朝廷'}主议，委${exec?.name??'守令'}拨 24 粮赈${poorProvince.name}，${frontierGuard.name}暂留旧防。`,[poorProvince.id,frontierGuard.id]);
-     }),
-     choice('army',`先保边军（${frontierGuard.name}）`,`${frontRouteOpen?'拨 24 粮充实'+frontierGuard.name+'军储（+20粮，余4留府）':'留足中央军储并稳固'+frontierGuard.name+'守备'}；${poorProvince.name}仍有缺粮风险。`,{grain:frontRouteOpen?20:0},()=>{
-      if(frontRouteOpen)pFront.food+=20;
-      else n.grain+=6;
-      morale(pFront,3);
-      addChronicle(g,'mandate',`先保${frontierGuard.name}边军`,
-       `御批先保${frontierGuard.name}军需，${poorProvince.name}未获足额赈济。`,[frontierGuard.id,poorProvince.id]);
-     })
-    ]
+    options:opts
    };
   }else{
    // Blocked road or empty granary -> never show an impossible "deliver 24 grain" button!

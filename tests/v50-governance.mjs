@@ -28,7 +28,8 @@ test('v5.0: 第五章河东与西关争粮案——双分支后果、河桥断�
 
   const dec = storyDecision(base);
   assert.ok(dec && dec.id.startsWith('dilemma-'));
-  assert.equal(dec.options.length, 2);
+  assert.equal(dec.options.length, 3);
+  assert.ok(dec.options.some((o) => o.id === 'dual'));
   assert.ok(dec.detail && dec.detail.includes('主办'));
 
   // Branch A: 开仓赈民 (relief) vs Branch B: 先保边军 (army)

@@ -15,6 +15,7 @@ const discipline = { civil: '民政', science: '学术', military: '军务' };
 const position: Record<Role, string> = {
   idle: '待任',
   governor: '地方官',
+  inspector: '巡按',
   scholar: '学者',
   general: '将领',
   envoy: '使节',
@@ -41,6 +42,8 @@ function art(g: Game, t: Talent) {
 function post(g: Game, t: Talent) {
   if (t.role === 'governor')
     return position[t.role] + ' · ' + (g.world.regions[t.target]?.name ?? '');
+  if (t.role === 'inspector')
+    return position[t.role] + ' · 第 ' + (t.target + 1) + ' 大区';
   if (t.role === 'general')
     return position[t.role] + ' · 第 ' + (t.target + 1) + ' 军';
   if (t.role === 'envoy')
@@ -72,11 +75,27 @@ export function talentDossier(g: Game, t: Talent, selected: number) {
     t.role === 'governor'
       ? t.target
       : (own.find((r) => r.id === selected)?.id ?? own[0]?.id);
+  const macroCounts = new Map<number, number>();
+  for (const r of own) macroCounts.set(r.macro, (macroCounts.get(r.macro) ?? 0) + 1);
+  const macroList = Array.from(macroCounts.entries()).sort((a, b) => a[0] - b[0]);
+  const macroTarget =
+    t.role === 'inspector'
+      ? t.target
+      : (own.find((r) => r.id === selected)?.macro ?? macroList[0]?.[0] ?? 0);
   const govApt = aptitude(t, 'governor');
   const mandateNote = govApt >= 4 ? '适任极佳：委办跨季赈务可当季送足并额外安民' : govApt === 3 ? '适任稳健：委办赈务一两季分批送达' : '民政适任偏低：委办赈务需分两季缓送';
-  return `<div class="talent-dossier"><figure class="portrait-leaf">${art(g, t)}<figcaption>${plate(g, t) < 6 ? '历史人物 · 艺术演绎' : '本局架空人物'}</figcaption></figure><div class="dossier-facts"><h3>${esc(t.name)}</h3><p>${discipline[t.focus]} · 才能 ${t.skill}</p><p class="hint">${esc(mandateNote)}</p><dl><div><dt>现职</dt><dd>${esc(post(g, t))}</dd></div><div><dt>致仕</dt><dd>第 ${t.retire} 季</dd></div></dl><form class="appointment" data-form="appoint"><label>任命职务<select name="role">${opts(
+  const rewardCheck = previewOrder(g, { type: 'rewardTalent', talent: t.id });
+  const studyCheck = previewOrder(g, { type: 'studyTalent', talent: t.id });
+  const statusNotes: string[] = [];
+  if (t.rewardedUntil && t.rewardedUntil >= g.turn) statusNotes.push(`受赏劝勉中（至第 ${t.rewardedUntil} 季）`);
+  if (n.studyingTalent?.talentId === t.id) statusNotes.push(`学舍进修中（${n.studyingTalent.progress} / 4）`);
+  const deedsHtml = t.deeds?.length
+    ? `<details class="small"><summary>功绩履历（${t.deeds.length} 条）</summary><ul>${t.deeds.slice(-6).reverse().map((d) => `<li>${esc(d)}</li>`).join('')}</ul></details>`
+    : '';
+  return `<div class="talent-dossier"><figure class="portrait-leaf">${art(g, t)}<figcaption>${plate(g, t) < 6 ? '历史人物 · 艺术演绎' : '本局架空人物'}</figcaption></figure><div class="dossier-facts"><h3>${esc(t.name)}</h3><p>${discipline[t.focus]} · 才能 ${t.skill}${statusNotes.length ? ' · ' + esc(statusNotes.join(' / ')) : ''}</p><p class="hint">${esc(mandateNote)}</p><dl><div><dt>现职</dt><dd>${esc(post(g, t))}</dd></div><div><dt>致仕</dt><dd>第 ${t.retire} 季</dd></div></dl>${deedsHtml}<form class="appointment" data-form="appoint"><label>任命职务<select name="role">${opts(
     [
       ['governor', '地方官'],
+      ['inspector', '巡按（大区）'],
       ['scholar', '学者'],
       ['general', '将领'],
       ['idle', '卸任'],
@@ -85,13 +104,16 @@ export function talentDossier(g: Game, t: Talent, selected: number) {
   )}</select></label><label data-appointment-target="governor">治理省区<select name="province">${opts(
     own.map((r) => [r.id, r.name]),
     target,
+  )}</select></label><label data-appointment-target="inspector">巡按大区<select name="macro">${opts(
+    macroList.map(([m, cnt]) => [m, `第 ${m + 1} 大区（${cnt}省）`]),
+    macroTarget,
   )}</select></label><label data-appointment-target="general">所领军团<select name="army">${opts(
     n.armies.map((a) => [
       a.id,
       '第 ' + (a.id + 1) + ' 军 · ' + g.world.regions[a.region].name,
     ]),
     t.target,
-  )}</select></label><p class="previewline" aria-live="polite"></p><button type="submit" class="primary">签发任命</button></form></div></div>`;
+  )}</select></label><p class="previewline" aria-live="polite"></p><div class="actions"><button type="submit" class="primary">签发任命</button><button type="button" data-reward-talent="${t.id}"${rewardCheck.ok ? '' : ' disabled'} title="${esc(rewardCheck.message)}">赏赐(20金)</button><button type="button" data-study-talent="${t.id}"${studyCheck.ok ? '' : ' disabled'} title="${esc(studyCheck.message)}">学舍进修(25金)</button></div></form></div></div>`;
 }
 export function bindAppointment(
   host: HTMLElement,
@@ -104,7 +126,13 @@ export function bindAppointment(
     const fields = new FormData(form),
       role = String(fields.get('role')) as Role;
     const field =
-      role === 'governor' ? 'province' : role === 'general' ? 'army' : null;
+      role === 'governor'
+        ? 'province'
+        : role === 'inspector'
+          ? 'macro'
+          : role === 'general'
+            ? 'army'
+            : null;
     const value = field ? fields.get(field) : null;
     return {
       type: 'appoint',
@@ -121,7 +149,7 @@ export function bindAppointment(
     ))
       element.hidden = element.dataset.appointmentTarget !== a.role;
     form.querySelector<HTMLElement>('.previewline')!.textContent = p.message;
-    form.querySelector<HTMLButtonElement>('button')!.disabled = !p.ok;
+    form.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled = !p.ok;
   }
   form.addEventListener('change', preview);
   form.addEventListener('submit', (e) => {
@@ -129,5 +157,9 @@ export function bindAppointment(
     const a = action();
     if (previewOrder(g, a).ok) apply(a);
   });
+  const rewardBtn = host.querySelector<HTMLButtonElement>(`[data-reward-talent="${t.id}"]`);
+  if (rewardBtn) rewardBtn.onclick = () => apply({ type: 'rewardTalent', talent: t.id });
+  const studyBtn = host.querySelector<HTMLButtonElement>(`[data-study-talent="${t.id}"]`);
+  if (studyBtn) studyBtn.onclick = () => apply({ type: 'studyTalent', talent: t.id });
   preview();
 }

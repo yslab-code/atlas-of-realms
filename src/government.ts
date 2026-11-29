@@ -21,22 +21,27 @@ import {
   treatyNames,
   diplomaticStatus,
   personality,
+  provinceStanceNames,
   reputation,
+  researchForecast,
   tradeRoute,
   type Game,
   type Action,
+  type NationPolicies,
   type Pact,
   type Building,
   type CitySeal,
   type Focus,
+  type ProvinceStance,
   type Resource,
 } from './rules.js';
-import { analyzeDiplomacy } from './diplomacy.js';
+import { analyzeDiplomacy, warScore } from './diplomacy.js';
 import { activeStoryLandmarks } from './stories.js';
 import { talentRoster } from './portraits.js';
 import { esc, opts } from './ui-parts.js';
 export type GovernmentSection =
   | '治理'
+  | '国策'
   | '工程'
   | '赈济'
   | '条约'
@@ -212,6 +217,82 @@ export function renderGovernment(
       );
     }
   }
+  if (section === '国策') {
+    const pol = n.policies ?? {};
+    const policyForm = (heading: string, key: keyof NationPolicies, current: string, pairs: Pair[], note: string) =>
+      form(
+        heading,
+        `<input type="hidden" name="policy" value="${key}">` +
+          select('国策选项', 'value', pairs, current) +
+          `<p class="hint">${esc(note)}</p>`,
+        'setPolicy-' + key,
+        '颁行国策',
+      );
+    html =
+      '<p class="hint">朝廷国策与地方生产姿态相辅相成：可按财税、兵制、粮贸或边备形势随时调整。</p>' +
+      policyForm(
+        '军制方略',
+        'military',
+        pol.military ?? 'standard',
+        [
+          ['standard', '常备募兵（沿用标准军制）'],
+          ['rotation', '府兵轮戍（驻粮减两成，首次越境另备粮）'],
+        ],
+        '适合长期多军屯戍而物资较裕之时，以减省军粮消耗。',
+      ) +
+      policyForm(
+        '育才取士',
+        'recruit',
+        pol.recruit ?? 'recommend',
+        [
+          ['recommend', '郡县荐举（常规育才）'],
+          ['exam', '科举取士（学席/进修每季 +1，在读支 4 金）'],
+          ['merit', '军功拔擢（野战守城胜绩使学席 +2）'],
+        ],
+        '加速新才毕业与在职进修；科举仅当学舍有人在读时扣取 4 金经费。',
+      ) +
+      policyForm(
+        '粮贸禁例',
+        'trade',
+        pol.trade ?? 'open',
+        [
+          ['open', '自由通商（不设国仓出口底线）'],
+          ['grain_floor', '保粮底线（国粮 < 120 暂停外销粮契）'],
+        ],
+        '战时防粮仓见底：国粮低于 120 自动停售粮食而不违约，余外物资照常交割。',
+      ) +
+      policyForm(
+        '边疆政制',
+        'frontier',
+        pol.frontier ?? 'direct',
+        [
+          ['direct', '中央直辖（留半税 12 季，上缴五成）'],
+          ['jimi', '羁縻安边（留税延至 20 季、地方留六成且加民心与反策反）'],
+        ],
+        '边陲留税省区配合羁縻安边，更能安抚远地军民。',
+      ) +
+      form(
+        '地方生产姿态（全境可调）',
+        select(
+          '目标省区',
+          'region',
+          mine.map(([id, name]) => [
+            id,
+            `${name}（${provinceStanceNames[g.provinces[+id].stance ?? 'normal'].split('（')[0]}）`,
+          ]),
+          local,
+        ) +
+          select(
+            '生产姿态',
+            'stance',
+            Object.entries(provinceStanceNames),
+            g.provinces[local]?.stance ?? 'normal',
+          ) +
+          '<p class="hint">劝农须 ≥1 级农庄；官作须 ≥1 级市场且通京畿粮道，方可将余粮折炼物资。</p>',
+        'setProvinceStance',
+        '调整姿态',
+      );
+  }
   if (section === '工程') {
     const lp = local !== undefined ? g.provinces[local] : undefined;
     const logLines: string[] = [];
@@ -328,21 +409,29 @@ export function renderGovernment(
     const againstOpts: Pair[] = cTargets.length
       ? cTargets.map((t) => [t.nation, `${t.name}（近夺 ${t.captures} 省 · 占 ${t.land} 区）`])
       : [[-1, '暂无急剧扩张强国（近8季未净夺≥3省）']];
+    const borderForeignCities: Pair[] = regions
+      .filter((r) => {
+        if (r.owner === g.player || seat(g, r.owner) === r.id || countries[r.owner].capital === r.id) return false;
+        return r.neighbors.some((nb) => regions[nb].owner === g.player);
+      })
+      .map((r) => [r.id, `${countries[r.owner].name} · ${r.name}`]);
     html =
       '<p class="hint">本国国风：' +
       esc(traitDescription(g, g.player)) +
       '　信誉 ' +
       reputation(n) +
-      '。停战期满恢复交战，和谈直接结束战争；和亲互不侵犯 12 季，合纵协防扩张强国，附庸每季纳一成半税入。</p>';
+      '。停战期满恢复交战，和谈直接结束战争；胜方可附索赔或索割边城。和亲互不侵犯 12 季，合纵协防扩张强国，附庸每季纳一成半税入。</p>';
     html += form(
       '外交提案',
       select('对方国家', 'partner', partners, partner) +
         select('提案', 'kind', Object.entries(treatyNames), 'trade') +
         `<div data-against-field hidden>${select('合纵针对强国', 'against', againstOpts, againstOpts[0][0])}</div>` +
         '<div data-diplomacy-analysis class="hint"></div>' +
-        number('附赠礼金 / 和谈赔款（金，0 为无）', 'indemnity', 0, 0) +
+        number('附赠礼金 / 败方赔款（金，0 为无）', 'indemnity', 0, 0) +
         '<div data-peace-terms hidden>' +
-        select('割让沿边省区', 'cede', [[-1, '不割地'], ...mine], -1) +
+        select('己方割让沿边省区', 'cede', [[-1, '不割地'], ...mine], -1) +
+        number('胜方索赔金额（向对方索取金，0 为无）', 'demandGold', 0, 0) +
+        select('胜方索割接壤边城', 'demandRegion', [[-1, '不索城'], ...borderForeignCities], -1) +
         '</div>',
       'treaty',
       '派遣使节',
@@ -379,7 +468,8 @@ export function renderGovernment(
           const leader = g.nations[nid].leader;
           const intent = leaderIntentSummary(g, nid);
           const diffLabel = difficultyNames[effectiveDifficulty(g, nid)];
-          return `<div class="card"><b>${esc(name)} · ${esc(leader?.name ?? '')}</b><br><small>${esc(personality(g, nid))} · ${esc(leader?.style ?? '守诺')} · ${esc(diffLabel)} · ${esc(diplomaticStatus(g, g.player, nid))} · 关系 ${n.relations[nid]} · 信誉 ${reputation(g.nations[nid])}</small><p class="hint">${esc(intent.headline)}</p></div>`;
+          const ws = atWar(g, g.player, nid) ? warScore(g, g.player, nid) : null;
+          return `<div class="card"><b>${esc(name)} · ${esc(leader?.name ?? '')}</b>${ws !== null ? ` <span class="warscore-badge">战绩 ${ws >= 0 ? '+' : ''}${ws}</span>` : ''}<br><small>${esc(personality(g, nid))} · ${esc(leader?.style ?? '守诺')} · ${esc(diffLabel)} · ${esc(diplomaticStatus(g, g.player, nid))} · 关系 ${n.relations[nid]} · 信誉 ${reputation(g.nations[nid])}</small><p class="hint">${esc(intent.headline)}</p></div>`;
         })
         .join('');
     html +=
@@ -463,6 +553,14 @@ export function renderGovernment(
       'counterSubvert',
       '查访拿捕',
     );
+    html += form(
+      '陈兵最后通牒（20 金 · 兵力 ≥ 1.8 倍）',
+      select('施压对象', 'partner', partners, partner) +
+        select('索求条件', 'region', [[-1, '逼迫称臣纳贡（20 季）'], ...borderEnemyCities], -1) +
+        '<p class="hint">以优势兵威施压非盟国（冷却 8 季、信誉 −6）；遭拒将使关系降 15，不自动开战。</p>',
+      'ultimatum',
+      '陈兵致牒',
+    );
     if (myOps.length) {
       html +=
         '<h3>在途外派谋略</h3>' +
@@ -493,6 +591,7 @@ export function renderGovernment(
         ]) +
         number('每季数量', 'amount', 10, 1) +
         number('持续季度', 'seasons', 4, 1, 12) +
+        number('买方限价上限（金/单位，0 为不限）', 'maxPrice', 0, 0) +
         '</div>' +
         select('商路', 'via', [[-1, '自动选路'], ...all], -1),
       'trade',
@@ -504,7 +603,7 @@ export function renderGovernment(
         .filter((t) => t.buyer === g.player || t.seller === g.player)
         .map(
           (t) =>
-            `<div class="card"><p>${esc(countries[t.seller].name)} → ${esc(countries[t.buyer].name)}　${t.resource === 'grain' ? '粮食' : '物资'} ${t.amount}　余 ${t.remaining} 季</p><small>现价每单位 ${tradeUnitPrice(g, t.buyer, t.seller, t.resource)} 金 · ${t.blocked === null ? '线路畅通' : '线路中断'}</small>${t.blocked !== null && regions[t.blocked] ? ` <button type="button" data-target="${t.blocked}">定位断点 · ${esc(regions[t.blocked].name)}</button>` : ''}</div>`,
+            `<div class="card"><p>${esc(countries[t.seller].name)} → ${esc(countries[t.buyer].name)}　${t.resource === 'grain' ? '粮食' : '物资'} ${t.amount}　余 ${t.remaining} 季${t.maxPrice !== undefined ? ` · 限价 ≤ ${t.maxPrice} 金` : ''}</p><small>现价每单位 ${tradeUnitPrice(g, t.buyer, t.seller, t.resource)} 金 · ${t.blocked === null ? '线路畅通' : '线路中断'}</small>${t.blocked !== null && regions[t.blocked] ? ` <button type="button" data-target="${t.blocked}">定位断点 · ${esc(regions[t.blocked].name)}</button>` : ''}</div>`,
         )
         .join('');
   }
@@ -513,7 +612,16 @@ export function renderGovernment(
       .map((a) => {
         const pending = a.target !== null && !(a.movedSteps && a.movedSteps > 0);
         const gen = n.talents.find((t) => t.role === 'general' && t.target === a.id);
-        return `<div class="card"><h3>第 ${a.id + 1} 军　${a.troops} 人${gen ? ` · 主将 ${esc(gen.name)}` : ''}</h3><p>${esc(regions[a.region].name)} · ${a.target !== null ? (pending ? '待发往 ' : '行往 ') + esc(regions[a.target].name) : a.defending ? '驻防中' : '待命'}</p><div class="actions">${pickTarget ? `<button type="button" data-pick-target="${a.id}">地图选点行军</button>` : ''}${pending ? `<button type="button" data-cancel-army="${a.id}">撤回待发令</button>` : a.target !== null ? `<button type="button" data-defend-army="${a.id}">就地停军驻防</button>` : ''}</div></div>`;
+        const statusStr =
+          a.sieging !== undefined
+            ? `围守削城中 → ${esc(regions[a.sieging].name)}（防损 ${g.provinces[a.sieging].siegeDamage ?? 0}/2）`
+            : a.target !== null
+              ? (pending ? '待发往 ' : '行往 ') + esc(regions[a.target].name)
+              : a.defending
+                ? '驻防中'
+                : '待命';
+        const demobAmt = Math.min(20, a.troops);
+        return `<div class="card"><h3>第 ${a.id + 1} 军　${a.troops} 人${gen ? ` · 主将 ${esc(gen.name)}` : ''}</h3><p>${esc(regions[a.region].name)} · ${statusStr}</p><div class="actions">${pickTarget ? `<button type="button" data-pick-target="${a.id}">地图选点行军</button>` : ''}${pending ? `<button type="button" data-cancel-army="${a.id}">撤回待发令</button>` : a.target !== null || a.sieging !== undefined ? `<button type="button" data-defend-army="${a.id}">就地停军驻防</button>` : a.troops > 20 ? `<button type="button" data-demob-army="${a.id}">复员 ${demobAmt} 人还乡</button>` : ''}</div></div>`;
       })
       .join('');
     html += form(
@@ -586,10 +694,11 @@ export function renderGovernment(
       `本国市场 ${marketCount} 级、航路枢纽 ${own.filter((r) => r.port).length} 港，商贸增税并降运费`,
     ];
     html += researchItems
-      .map(
-        (items, i) =>
-          `<details class="card"${(n.studying ?? 0) === i ? ' open' : ''}><summary>${lines[i]}　${n.tech[i]} / 6　${n.studying === i ? '在研 · ' : ''}${items[n.tech[i]] ?? '已完成'}</summary><p class="hint">${benefits[i]}<br>${localUse[i]}。</p><ol>${items.map((v, j) => '<li><b>' + (j < n.tech[i] ? '✓ ' : '') + v + '</b> · ' + researchEffects[i][j] + '</li>').join('')}</ol></details>`,
-      )
+      .map((items, i) => {
+        const fc = researchForecast(g, g.player, i);
+        const inspired = fc.inspired || Boolean(n.techInspire?.[i]);
+        return `<details class="card"${(n.studying ?? 0) === i ? ' open' : ''}><summary>${lines[i]}　${n.tech[i]} / 6　${n.studying === i ? '在研 · ' : ''}${items[n.tech[i]] ?? '已完成'}${inspired ? ' <span class="inspire-badge">实践启发 −4</span>' : ''}</summary><p class="hint">${benefits[i]}<br>${localUse[i]}。${fc.eta !== null ? `预计还需 <b>${fc.eta} 季</b>（每季 +${fc.rate} 点，需 ${fc.cost} 点）。` : '已达本线最高级。'}${fc.highlight ? ' ' + esc(fc.highlight) + '。' : ''}</p><ol>${items.map((v, j) => '<li><b>' + (j < n.tech[i] ? '✓ ' : '') + v + '</b> · ' + researchEffects[i][j] + '</li>').join('')}</ol></details>`;
+      })
       .join('');
     html += form(
       '选定研究方向',
@@ -604,10 +713,13 @@ export function renderGovernment(
   }
   if (section === '人才') {
     const schools = own.reduce((sum, r) => sum + g.provinces[r.id].buildings.school, 0);
+    const st = n.studyingTalent ? n.talents.find((t) => t.id === n.studyingTalent!.talentId) : undefined;
     const note =
       '<p class="hint">学校共 ' +
       schools +
-      ' 级，每季参与研究最多 6 级、育才最多 4 级。教育拨款另计。</p>';
+      ' 级，每季参与研究最多 6 级、育才最多 4 级。教育拨款另计。' +
+      (st && n.studyingTalent ? ` 在职进修中：${esc(st.name)}（${n.studyingTalent.progress} / 4）。` : '') +
+      '</p>';
     html =
       talentRoster(g) +
       note +
@@ -640,6 +752,12 @@ export function renderGovernment(
     btn.onclick = () => run({ type: 'cancelOrder', army: Number(btn.dataset.cancelArmy) });
   for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-defend-army]'))
     btn.onclick = () => run({ type: 'defend', army: Number(btn.dataset.defendArmy) });
+  for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-demob-army]'))
+    btn.onclick = () => {
+      const aid = Number(btn.dataset.demobArmy);
+      const a = n.armies.find((x) => x.id === aid);
+      if (a) run({ type: 'demobilize', army: aid, amount: Math.min(20, a.troops) });
+    };
   for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-cancel-subsidy]'))
     btn.onclick = () => run({ type: 'cancelSubsidy', id: btn.dataset.cancelSubsidy! });
   for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-cancel-op]'))
@@ -662,6 +780,21 @@ export function renderGovernment(
         };
       case 'policy':
         return { type: 'policy', tax: num('tax'), regions: ids() };
+      case 'setPolicy-military':
+      case 'setPolicy-recruit':
+      case 'setPolicy-trade':
+      case 'setPolicy-frontier':
+        return {
+          type: 'setPolicy',
+          category: s('policy') as keyof NationPolicies,
+          value: s('value'),
+        };
+      case 'setProvinceStance':
+        return {
+          type: 'setProvinceStance',
+          regions: [num('region')],
+          stance: s('stance') as ProvinceStance,
+        };
       case 'areaTax':
         return { type: 'areaTax', macro: num('macro'), tax: num('tax') };
       case 'taxRemission':
@@ -709,6 +842,8 @@ export function renderGovernment(
         const kind = s('kind') as Pact,
           cede = num('cede'),
           indemnity = num('indemnity'),
+          demandGold = num('demandGold'),
+          demandRegion = num('demandRegion'),
           against = num('against');
         return {
           type: 'treaty',
@@ -716,7 +851,23 @@ export function renderGovernment(
           partner: num('partner'),
           ...(indemnity > 0 ? { indemnity } : {}),
           ...(kind === 'coalition' && against >= 0 ? { against } : {}),
-          ...(kind === 'peace' ? { indemnity, ...(cede >= 0 ? { cede } : {}) } : {}),
+          ...(kind === 'peace'
+            ? {
+                indemnity,
+                ...(cede >= 0 ? { cede } : {}),
+                ...(demandGold > 0 ? { demandGold } : {}),
+                ...(demandRegion >= 0 ? { demandRegion } : {}),
+              }
+            : {}),
+        };
+      }
+      case 'ultimatum': {
+        const reg = num('region');
+        return {
+          type: 'ultimatum',
+          partner: num('partner'),
+          demand: reg >= 0 ? 'region' : 'vassal',
+          ...(reg >= 0 ? { region: reg } : {}),
         };
       }
       case 'subsidy':
@@ -727,7 +878,8 @@ export function renderGovernment(
         return { type: 'subvert', region: num('region'), talent: num('talent') };
       case 'counterSubvert':
         return { type: 'counterSubvert', region: num('region') };
-      case 'trade':
+      case 'trade': {
+        const mp = num('maxPrice');
         return {
           type: 'trade',
           partner: num('partner'),
@@ -736,7 +888,9 @@ export function renderGovernment(
           resource: s('resource') as Extract<Resource, 'grain' | 'goods'>,
           via: num('via') < 0 ? [] : [num('via')],
           seasons: num('seasons'),
+          ...(s('side') === 'buy' && mp > 0 ? { maxPrice: mp } : {}),
         };
+      }
       case 'recruit':
         return {
           type: 'recruit',

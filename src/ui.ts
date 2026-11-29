@@ -20,6 +20,7 @@ import {
   previewCombat,
   previewOrder,
   provinceFood,
+  provinceStanceNames,
   recoverLegacyState,
   reputation,
   seasonName,
@@ -34,6 +35,7 @@ import {
   type Options,
   type Pact,
   type Playstyle,
+  type ProvinceStance,
   type Resource,
 } from './rules.js';
 import { analyzeDiplomacy } from './diplomacy.js';
@@ -139,6 +141,7 @@ const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0],
   map = new AtlasMap($<HTMLCanvasElement>('atlas'), pick);
 
 let toastTimer = 0;
+let replayTimer = 0;
 export function toast(text: string) {
   $('toast').textContent = text;
   $('toast').classList.add('show');
@@ -158,6 +161,10 @@ function persist() {
 }
 
 function dialog(title: string, body: string, tag = '万国舆图') {
+  if (replayTimer) {
+    clearInterval(replayTimer);
+    replayTimer = 0;
+  }
   modal.innerHTML = `<div class="dialoghead">${title === '暂停推演' ? brandMark : ''}<div><small>${esc(tag)}</small><h2>${esc(title)}</h2></div>${button('×', 'close-dialog', 'close')}</div><div class="scroll">${body}</div>`;
   if (!modal.open) {
     if (modal.showModal) modal.showModal();
@@ -166,6 +173,10 @@ function dialog(title: string, body: string, tag = '万国舆图') {
 }
 
 function closeDialog() {
+  if (replayTimer) {
+    clearInterval(replayTimer);
+    replayTimer = 0;
+  }
   if (modal.close) modal.close();
   else modal.removeAttribute('open');
   if (savedDispatchContext && scene === 'game' && game) {
@@ -177,6 +188,98 @@ function closeDialog() {
     syncDraftOverlay();
     renderDock();
   }
+}
+
+function openReplay() {
+  if (!game) return;
+  const g = game;
+  const snaps = g.historySnapshots?.length
+    ? g.historySnapshots
+    : [{ year: 1 + Math.floor((g.turn - 1) / 4), turn: g.turn, owners: g.world.regions.map((r) => r.owner), headline: '当前疆域态势' }];
+  let idx = snaps.length - 1;
+  dialog(
+    '疆域变迁回放',
+    `<div class="replay-wrap"><canvas id="replay-canvas" class="replay-canvas" width="440" height="250"></canvas><p id="replay-caption" class="hint"></p><div class="actions"><button type="button" id="replay-prev">上一帧</button><button type="button" id="replay-play" class="primary">自动播放</button><button type="button" id="replay-next">下一帧</button></div><input type="range" id="replay-slider" min="0" max="${Math.max(0, snaps.length - 1)}" value="${idx}" aria-label="回放时间轴"></div>`,
+    '舆图本纪',
+  );
+  const canvas = $<HTMLCanvasElement>('replay-canvas');
+  const slider = $<HTMLInputElement>('replay-slider');
+  const caption = $('replay-caption');
+  const playBtn = $<HTMLButtonElement>('replay-play');
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const r of g.world.regions) for (const [x, y] of r.polygon) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  const spanX = Math.max(1e-6, maxX - minX), spanY = Math.max(1e-6, maxY - minY);
+  const drawFrame = (i: number) => {
+    idx = Math.max(0, Math.min(snaps.length - 1, i));
+    slider.value = String(idx);
+    const s = snaps[idx];
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#97b2a8';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const pad = 12, uw = canvas.width - pad * 2, uh = canvas.height - pad * 2;
+    const scale = Math.min(uw / spanX, uh / spanY);
+    const ox = (canvas.width - spanX * scale) / 2 - minX * scale;
+    const oy = (canvas.height - spanY * scale) / 2 - minY * scale;
+    for (const r of g.world.regions) {
+      if (!r.polygon.length) continue;
+      ctx.beginPath();
+      r.polygon.forEach(([px, py], k) => {
+        const cx = ox + px * scale, cy = oy + py * scale;
+        if (k === 0) ctx.moveTo(cx, cy);
+        else ctx.lineTo(cx, cy);
+      });
+      ctx.closePath();
+      const owner = s.owners[r.id] ?? r.owner;
+      ctx.fillStyle = owner === g.player ? '#3f6d52' : paint(owner);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(34,53,47,0.45)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+    const playerCount = s.owners.filter((o) => o === g.player).length;
+    caption.textContent = `第 ${s.year} 年（第 ${s.turn} 季）｜我方领地 ${playerCount}/${g.world.regions.length} 省｜${s.headline}`;
+  };
+  slider.oninput = () => drawFrame(Number(slider.value));
+  $<HTMLButtonElement>('replay-prev').onclick = () => drawFrame(idx - 1);
+  $<HTMLButtonElement>('replay-next').onclick = () => drawFrame(idx + 1);
+  playBtn.onclick = () => {
+    if (replayTimer) {
+      clearInterval(replayTimer);
+      replayTimer = 0;
+      playBtn.textContent = '自动播放';
+      return;
+    }
+    if (idx >= snaps.length - 1) idx = -1;
+    playBtn.textContent = '暂停播放';
+    replayTimer = window.setInterval(() => {
+      if (idx + 1 >= snaps.length) {
+        clearInterval(replayTimer);
+        replayTimer = 0;
+        playBtn.textContent = '自动播放';
+        return;
+      }
+      drawFrame(idx + 1);
+    }, 650);
+  };
+  drawFrame(idx);
+}
+
+function openSwitchCountry() {
+  if (!game) return;
+  const g = game;
+  const list = g.world.countries.map((c) => [
+    c.id,
+    `${c.name}${c.id === g.player ? '（当前）' : ''} · 初始 ${g.world.regions.filter((r) => r.owner === c.id).length} 省`,
+  ] as const);
+  dialog(
+    '同图换国重开',
+    `<div class="card"><label>选择新执政国家（沿用当前舆图与种子 #${g.world.seed}）<select id="switch-country-id">${opts(list, g.player)}</select></label><p class="hint">以同一世界舆图（${esc(worlds[g.world.kind])} · ${g.world.regions.length} 区）重新推演。</p><div class="actions">${button('以此国重开', 'confirm-switch-country', 'primary')}${button('取消', 'close-dialog')}</div></div>`,
+    '舆图推演',
+  );
 }
 
 function shell(title: string, content: string, tag = '政务院') {
@@ -828,7 +931,7 @@ function renderDock() {
   const pendingChips = pendingArmies
     .map(
       (a) =>
-        `<span class="pending-chip">待发 → ${esc(g.world.regions[a.target!].name)} (${a.troops}人) <button type="button" data-do="cancel-pending-${a.id}" title="撤回此待发令">撤回</button></span>`,
+        `<span class="pending-chip">待发 → ${esc(g.world.regions[a.target!].name)} (${a.troops}人) <button type="button" data-do="edit-pending-${a.id}" title="修改待发目标或兵力">改令</button> <button type="button" data-do="cancel-pending-${a.id}" title="撤回此待发令">撤回</button></span>`,
     )
     .join('');
 
@@ -842,12 +945,25 @@ function renderDock() {
   const quickBtn = (label: string, id: string, check: { ok: boolean; message: string } | null) =>
     `<button type="button" data-do="${id}" data-testid="${id}"${check && !check.ok ? ' disabled' : ''}${check ? ` title="${esc(check.message)}"` : ''}>${esc(label)}</button>`;
 
+  const stanceControl =
+    r.owner === g.player
+      ? `<label class="stance-wrap">姿态 <select class="stance-select" data-dock-stance="${selected}">${opts(Object.entries(provinceStanceNames), p.stance ?? 'normal')}</select></label>`
+      : '';
+  const enemySiegeArmy =
+    r.owner !== g.player && atWar(g, g.player, r.owner)
+      ? g.nations[g.player].armies
+          .filter((a) => a.troops > 0 && a.target === null && g.world.regions[a.region]?.neighbors.includes(selected))
+          .sort((a, b) => b.troops - a.troops)[0]
+      : undefined;
+  const enemySiegeCheck = enemySiegeArmy
+    ? previewOrder(g, { type: 'siege', army: enemySiegeArmy.id, target: selected })
+    : null;
   const quickControls =
     r.owner === g.player
       ? `${armySwitch}${pendingChips ? `<div class="actions">${pendingChips}</div>` : ''}` +
         (activeArmy ? `<p class="hint">直接点另一座城即可分兵往该城或打开国书。</p>` : '') +
-        `<div class="actions quick-actions">${quickBtn('赈济本区(30粮)', 'quick-relief', reliefPreview)}${quickBtn('募兵 40', 'quick-recruit', recruitPreview)}${button('调粮至此', 'quick-transfer-to')}${button('从本区调出', 'quick-transfer-from')}${button('营建本区', 'go-local')}${ownArmies.map((a) => button('第' + (a.id + 1) + '军选点行军', 'target-army-' + a.id) + (a.target !== null ? button((a.movedSteps ?? 0) > 0 ? '驻防' : '撤令', ((a.movedSteps ?? 0) > 0 ? 'defend-army-' : 'cancel-pending-') + a.id) : '')).join('')}</div>`
-      : `<div class="actions">${button('打开国书 · 与' + c.name + '交涉', 'open-diplomacy-' + c.id, 'primary')}${button('进入外交总览', 'go-diplomacy')}</div>`;
+        `<div class="actions quick-actions">${stanceControl}${quickBtn('赈济本区(30粮)', 'quick-relief', reliefPreview)}${quickBtn('募兵 40', 'quick-recruit', recruitPreview)}${button('调粮至此', 'quick-transfer-to')}${button('从本区调出', 'quick-transfer-from')}${button('营建本区', 'go-local')}${ownArmies.map((a) => button('第' + (a.id + 1) + '军选点行军', 'target-army-' + a.id) + (a.target !== null ? button((a.movedSteps ?? 0) > 0 ? '驻防' : '撤令', ((a.movedSteps ?? 0) > 0 ? 'defend-army-' : 'cancel-pending-') + a.id) : a.sieging !== undefined ? button('停围驻防', 'defend-army-' + a.id) : a.troops > 20 ? button('复员' + Math.min(20, a.troops), 'demob-army-' + a.id) : '')).join('')}</div>`
+      : `<div class="actions">${button('打开国书 · 与' + c.name + '交涉', 'open-diplomacy-' + c.id, 'primary')}${enemySiegeArmy ? quickBtn('围守削城', 'siege-city-' + selected, enemySiegeCheck) : ''}${button('进入外交总览', 'go-diplomacy')}</div>`;
 
   const subvertWarnBanner =
     r.owner === g.player && p.buildingLog?.subvertWarned
@@ -855,7 +971,8 @@ function renderDock() {
       : '';
   const tierText = cityTierName(g, selected);
   const sealBadge = p.citySeal ? ` · <span class="seal-badge">${esc(CITY_SEALS[p.citySeal].name)}印</span>` : '';
-  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''} · ${esc(tierText)}${sealBadge}${p.retainedTax ? ' · 留税守边' : ''}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll">${subvertWarnBanner}<div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax + ' 级 · ' + (p.tax >= 0 ? '省级特例' : g.nations[r.owner].areaTaxes?.[r.macro] !== undefined ? '大区方针' : '全国方针'))}</div>${fieldNotes.length ? '<div class="field-notes">' + fieldNotes.join('<br>') + '</div>' : ''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}　关城 ${p.buildings.fort ?? 0}　驿站 ${p.buildings.post ?? 0}　农庄 ${p.buildings.farm ?? 0}　兵营 ${p.buildings.barracks ?? 0}　行人馆 ${p.buildings.embassy ?? 0}${bImpact ? '<br>' + esc(bImpact) : ''}</p>${access.blocks
+  const siegeNote = p.siegeDamage ? ` · <span class="danger">城防受围削损 ${p.siegeDamage}/2 层</span>` : '';
+  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''} · ${esc(tierText)}${sealBadge}${p.retainedTax ? ' · 留税守边' : ''}${siegeNote}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll">${subvertWarnBanner}<div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax + ' 级 · ' + (p.tax >= 0 ? '省级特例' : g.nations[r.owner].areaTaxes?.[r.macro] !== undefined ? '大区方针' : '全国方针'))}</div>${fieldNotes.length ? '<div class="field-notes">' + fieldNotes.join('<br>') + '</div>' : ''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}　关城 ${p.buildings.fort ?? 0}　驿站 ${p.buildings.post ?? 0}　农庄 ${p.buildings.farm ?? 0}　兵营 ${p.buildings.barracks ?? 0}　行人馆 ${p.buildings.embassy ?? 0}${bImpact ? '<br>' + esc(bImpact) : ''}</p>${access.blocks
     .filter((id) => id !== selected)
     .slice(0, 3)
     .map((id) => button('定位阻断 · ' + g.world.regions[id].name, 'loc-' + id))
@@ -966,6 +1083,7 @@ function renderPanel() {
       ? '<details class="card"><summary>本纪（跨年政事录 · ' +
         chronicle.length +
         ' 条）</summary>' +
+        (g.historySnapshots?.length ? `<div class="actions">${button('疆域变迁回放', 'open-replay')}</div>` : '') +
         chronicle
           .map(
             (e) =>
@@ -976,7 +1094,9 @@ function renderPanel() {
           )
           .join('') +
         '</details>'
-      : '';
+      : g.historySnapshots?.length
+        ? `<div class="actions">${button('疆域变迁回放', 'open-replay')}</div>`
+        : '';
     const majorHtml = majors.length
       ? '<h3>重要战果</h3>' +
         majors
@@ -1036,7 +1156,7 @@ function renderPanel() {
     return;
   }
   const sections: Record<string, GovernmentSection[]> = {
-    政务: ['治理', '工程', '赈济'],
+    政务: ['治理', '国策', '工程', '赈济'],
     外交: ['条约', '谋略', '贸易'],
     军务: ['军团'],
     学府: ['科技', '人才'],
@@ -1146,6 +1266,8 @@ function next() {
         esc(result) +
         '</p><div class="actions">' +
         button('继续经营', 'close-dialog', 'primary') +
+        button('疆域回放', 'open-replay') +
+        button('同图换国重开', 'switch-country') +
         (game.playstyle === 'quick' ? button('换国/开新局', 'to-title') : '') +
         '</div>',
     );
@@ -1173,7 +1295,7 @@ function pause() {
     : '';
   dialog(
     '暂停推演',
-    `<div class="card"><h3>${esc(game.world.countries[game.player].name)}　·　${esc(seasonName(game))}</h3><p>${game.story ? storyTitle(game.story.id) : game.challengeId ? '十二季挑战' : game.playstyle === 'quick' ? '快速征服' : '深度治国'}　${game.modified ? '曾启用修改器' : '常规存档'}</p></div>${diffSection}<div class="actions">${button('继续推演', 'close-dialog', 'primary')}${button('立即保存', 'save')}${button('资源修改器', 'editor')}${button('声音', 'audio-settings')}${button('返回书案', 'to-title')}</div>${older ? `<p class="hint">上一份存档 · ${esc(older.world.countries[older.player].name)}　${esc(seasonName(older))}　${older.modified ? '曾启用修改器' : ''}</p>${button('读取上一份', 'recover')}` : ''}<p class="hint">每次下令与换季会轮换两份本机存档。清除应用数据会删除两份存档。</p>`,
+    `<div class="card"><h3>${esc(game.world.countries[game.player].name)}　·　${esc(seasonName(game))}</h3><p>${game.story ? storyTitle(game.story.id) : game.challengeId ? '十二季挑战' : game.playstyle === 'quick' ? '快速征服' : '深度治国'}　${game.modified ? '曾启用修改器' : '常规存档'}</p></div>${diffSection}<div class="actions">${button('继续推演', 'close-dialog', 'primary')}${button('立即保存', 'save')}${button('疆域回放', 'open-replay')}${freeGame ? button('同图换国重开', 'switch-country') : ''}${button('资源修改器', 'editor')}${button('声音', 'audio-settings')}${button('返回书案', 'to-title')}</div>${older ? `<p class="hint">上一份存档 · ${esc(older.world.countries[older.player].name)}　${esc(seasonName(older))}　${older.modified ? '曾启用修改器' : ''}</p>${button('读取上一份', 'recover')}` : ''}<p class="hint">每次下令与换季会轮换两份本机存档。清除应用数据会删除两份存档。</p>`,
   );
 }
 
@@ -1286,9 +1408,17 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (id === 'legend') {
+    const viewTips: Record<MapLayer, string> = {
+      political: '按各国疆域染色；六阶以上名城带「城印」徽标。',
+      terrain: '显示平原/河谷/山地/林野与大河走势，助判防洪与农政。',
+      diplomacy: '绿系盟好、赤红交战、橙黄警戒，直观辨明近邻立场。',
+      supply: '显示京畿直通粮道与断道孤岛区，判别补给通阻。',
+      economy: '按人口、集市与城阶亮暗区分赋税与商路富庶度。',
+      stability: '按民心与灾情示警，赤色示动荡或欠收告急。',
+    };
     dialog(
       '舆图图例',
-      '<dl class="map-key"><dt>⚑　军团</dt><dd>深绿牌为本国（含可派兵力），诸国各用本色胶囊标出兵力。点选省区查明细。</dd><dt>⇢　城到城路线</dt><dd>绿实线往己方城，红虚线往敌城，蓝点线示合法借道，深青粗箭为当前行军草案。</dd><dt>!　粮荒</dt><dd>朱红叹号标出本季存粮与收成不足以支付消耗的省区。</dd><dt>◆　任务</dt><dd>金色菱形标出本章或本挑战关键地标。切换右上视图可查外交、补给、经济与稳定。</dd></dl>',
+      `<p class="hint">当前视图：<b>${esc(layerLabels[mapLayer])}</b> —— ${esc(viewTips[mapLayer])}</p><dl class="map-key"><dt>⚑　军团</dt><dd>深绿牌为本国（含可派兵力），诸国各用本色胶囊标出兵力。点选省区查明细。</dd><dt>⇢　城到城路线与合围</dt><dd>绿实线往己方城，红虚线往敌城，蓝点线示合法借道；两路以上各 ≥20% 同抵敌城享 <b>多路合围 +12%</b>，围守削城可拆至多 2 层关城。</dd><dt>⚠　细作与名城朱印</dt><dd>边城细作潜图将于次季示警；升至 6 阶授「太仓/通商/砥柱/书院」名城朱印。</dd><dt>!　粮荒</dt><dd>朱红叹号标出本季存粮与收成不足以支付消耗的省区。</dd><dt>◆　任务</dt><dd>金色菱形标出本章或本挑战关键地标。</dd></dl>`,
       '舆图',
     );
     return;
@@ -1601,6 +1731,76 @@ document.addEventListener('click', (e) => {
     perform({ type: 'cancelOrder', army: Number(id.slice(15)) });
     return;
   }
+  if (id.startsWith('edit-pending-') && game) {
+    const aid = Number(id.slice(13));
+    const a = game.nations[game.player].armies.find((x) => x.id === aid);
+    if (!a || a.target === null) return;
+    const g = game;
+    const orig = g.nations[g.player].armies
+      .filter((x) => x.region === a.region && x.target === null)
+      .reduce((s, x) => s + x.troops, a.troops);
+    const tOpts = g.world.regions[a.region].neighbors.map((nid) => {
+      const rr = g.world.regions[nid];
+      return [nid, `${rr.name}（${g.world.countries[rr.owner].name}）`] as const;
+    });
+    if (!tOpts.some(([tid]) => tid === a.target)) {
+      const cur = g.world.regions[a.target];
+      tOpts.unshift([a.target, `${cur.name}（${g.world.countries[cur.owner].name}）`] as const);
+    }
+    dialog(
+      `改令 · 第 ${a.id + 1} 军`,
+      `<div class="card"><label>目的省区<select id="edit-ord-target">${opts(tOpts, a.target)}</select></label><label>派兵人数（上限 ${orig}）<input id="edit-ord-amount" type="number" min="1" max="${orig}" step="1" value="${a.troops}"></label><div class="actions">${button('确认改令', 'confirm-edit-pending-' + a.id, 'primary')}${button('取消', 'close-dialog')}</div></div>`,
+      '城到城改令',
+    );
+    return;
+  }
+  if (id.startsWith('confirm-edit-pending-') && game) {
+    const aid = Number(id.slice(21));
+    const tgt = Number($<HTMLSelectElement>('edit-ord-target')?.value);
+    const amt = Number($<HTMLInputElement>('edit-ord-amount')?.value);
+    closeDialog();
+    perform({ type: 'modifyOrder', army: aid, target: tgt, amount: amt });
+    return;
+  }
+  if (id.startsWith('demob-army-') && game) {
+    const aid = Number(id.slice(11));
+    const a = game.nations[game.player].armies.find((x) => x.id === aid);
+    if (a) perform({ type: 'demobilize', army: aid, amount: Math.min(20, a.troops) });
+    return;
+  }
+  if (id.startsWith('siege-city-') && game) {
+    const rid = Number(id.slice(11));
+    const cand = game.nations[game.player].armies
+      .filter((a) => a.troops > 0 && a.target === null && game!.world.regions[a.region]?.neighbors.includes(rid))
+      .sort((a, b) => b.troops - a.troops)[0];
+    if (cand) perform({ type: 'siege', army: cand.id, target: rid });
+    return;
+  }
+  if (id === 'open-replay') {
+    openReplay();
+    return;
+  }
+  if (id === 'switch-country') {
+    openSwitchCountry();
+    return;
+  }
+  if (id === 'confirm-switch-country' && game) {
+    const newPid = Number($<HTMLSelectElement>('switch-country-id')?.value);
+    if (Number.isInteger(newPid) && game.world.countries[newPid]) {
+      player = newPid;
+      const fresh = createGame(game.world, {
+        player: newPid,
+        victory: game.mode,
+        disaster: game.disasterRate,
+        playstyle: game.playstyle === 'quick' ? 'quick' : 'deep',
+        aiDifficulty: game.aiDifficulty ?? 'normal',
+      });
+      adopt(fresh);
+      persist();
+      toast(`已同图换乘「${fresh.world.countries[newPid].name}」开启新局`);
+    }
+    return;
+  }
   if (id.startsWith('pick-exact-')) {
     const rid = Number(id.slice(11));
     closeDialog();
@@ -1863,6 +2063,13 @@ document.addEventListener('input', (e) => {
       if (btn) btn.disabled = !dp.ok;
     }
     syncDraftOverlay();
+  }
+  if (t.dataset.dockStance !== undefined && game) {
+    perform({
+      type: 'setProvinceStance',
+      regions: [Number(t.dataset.dockStance)],
+      stance: t.value as ProvinceStance,
+    });
   }
   if (['op', 'res', 'val'].includes(t.id)) editPreview();
 });

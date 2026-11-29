@@ -964,3 +964,44 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
   min-height: 28px !important;
   font-size: .76rem !important;
 }
+.replay-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+.replay-canvas {
+  width: 100%;
+  max-height: 250px;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #97b2a8;
+}
+.stance-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  font-size: .8rem;
+}
+.stance-select {
+  padding: .2rem .38rem;
+  font-size: .8rem;
+  background: var(--paper);
+}
+.inspire-badge,
+.warscore-badge {
+  display: inline-block;
+  border-radius: 3px;
+  padding: .03rem .34rem;
+  font-size: .72rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.inspire-badge {
+  background: #2f6c4f;
+  color: #f9f6e8;
+}
+.warscore-badge {
+  background: #8f3b2e;
+  color: #fff6ea;
+}

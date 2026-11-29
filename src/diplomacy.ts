@@ -9,6 +9,18 @@ const accepted=(message:string):Result=>({ok:true,message});
 const armySize=(n:Nation)=>n.armies.reduce((sum,a)=>sum+a.troops,0);
 export function reputation(n:Nation){return n.reputation??60;}
 export function atWar(g:Game,a:number,b:number){return (g.wars??[]).some(w=>pair(w,a,b));}
+export function warScore(g:Game,actor:number,partner:number){
+ const recent=(g.warBattles??[]).filter(b=>b.turn>=g.turn-8&&pair(b,actor,partner));
+ let pts=0;
+ for(const b of recent)pts+=b.winner===actor?8:-8;
+ const n=g.nations[actor],other=g.nations[partner];
+ if(n&&other){
+  const diff=armySize(n)-armySize(other);
+  const ratio=Math.max(-18,Math.min(18,Math.round(diff/Math.max(40,armySize(other))*18)));
+  pts+=ratio+(other.shortage?8:0)-(n.shortage?8:0);
+ }
+ return Math.max(-100,Math.min(100,pts));
+}
 export function personality(g:Game,id:number):'扩张'|'商贸'|'守成'{
   const scenario=g.world.options.scenario;
   if(id===1&&(scenario==='sanguo'||scenario==='changping'))return '扩张';
@@ -80,13 +92,60 @@ function renege(g:Game,actor:number,partner:number){
   }
   g.treaties=g.treaties.filter(t=>!pair(t,actor,partner));
 }
-type DiplomaticOrder=Extract<Action,{type:'treaty'|'declare'|'breakPact'|'dissolveAlliance'|'gift'}>;
+type DiplomaticOrder=Extract<Action,{type:'treaty'|'declare'|'breakPact'|'dissolveAlliance'|'ultimatum'|'gift'}>;
 export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,consent=false):Result{
   const partner=a.partner,n=g.nations[actor],other=g.nations[partner];
   if(!Number.isInteger(partner)||actor===partner||!other||seat(g,partner)<0||seat(g,actor)<0)return rejected('请选择仍有领土的外国');
   const contracts=g.treaties.filter(t=>pair(t,actor,partner));
   const war=g.wars?.find(w=>pair(w,actor,partner));
   const relation=n.relations[partner],country=g.world.countries[partner].name;
+  if(a.type==='ultimatum'){
+    if(war)return rejected('双方已处交战，请以胜负或和谈解决');
+    if(hasPact(g,actor,partner,['alliance','marriage','peace','truce','vassal']))return rejected(`与${country}尚有重要和盟约定，不可施压`);
+    const readyAt=n.ultimatumCooldowns?.[partner]??0;
+    if(readyAt>g.turn)return rejected(`近期已向${country}通牒，须待第 ${readyAt} 季后方可再行施压`);
+    if(n.gold<20)return rejected('递交最后通牒需使节费用 20 金');
+    const reqTroops=Math.max(80,Math.ceil(armySize(other)*1.8));
+    if(armySize(n)<reqTroops)return rejected(`陈兵施压须我军总兵力 ≥ ${reqTroops}（对方 1.8 倍）`);
+    if(a.region!==undefined){
+      const tr=g.world.regions[a.region];
+      if(!tr||tr.owner!==partner||a.region===seat(g,partner)||a.region===g.world.countries[partner].capital||!tr.neighbors.some(v=>g.world.regions[v].owner===actor)){
+        return rejected('强索城池须选择接壤且属对方非首府省区');
+      }
+    }else if(g.treaties.some(t=>t.kind==='vassal'&&(t.a===partner||t.b===partner))){
+      return rejected(`${country}已有宗主或附庸约定`);
+    }
+    const ratioPts=Math.min(48,Math.floor((armySize(n)/Math.max(30,armySize(other))-1)*26));
+    const score=ratioPts+Math.floor(relation*0.4)+Math.floor((reputation(n)-40)*0.3);
+    const threshold=a.region!==undefined?65:80;
+    const acceptedForce=consent||score>=threshold;
+    if(apply){
+      n.gold-=20;
+      (n.ultimatumCooldowns??={})[partner]=g.turn+8;
+      n.reputation=clamp(reputation(n)-6);
+      if(acceptedForce){
+        if(a.region!==undefined){
+          const tr=g.world.regions[a.region];
+          tr.owner=actor;g.provinces[a.region].tax=-1;g.provinces[a.region].retainedTax=false;
+          delete g.provinces[a.region].cityUpgrade;
+          const pHome=seat(g,partner);
+          for(const b of other.armies)if(b.region===a.region){b.region=pHome;b.target=null;delete b.sieging;b.defending=true;}
+          for(const t of other.talents)if(t.role==='governor'&&t.target===a.region){t.role='idle';t.target=-1;}
+          n.relations[partner]=other.relations[actor]=clamp(relation-20);
+          if(actor===g.player||partner===g.player)g.report.push(`兵临城下：${country}畏威让出${tr.name}。`);
+        }else{
+          g.treaties.push({a:actor,b:partner,kind:'vassal',remaining:20,lord:actor});
+          n.relations[partner]=other.relations[actor]=clamp(relation-12);
+          if(actor===g.player||partner===g.player)g.report.push(`兵威压服：${country}惧兵请降，称臣纳贡 20 季。`);
+        }
+      }else{
+        n.relations[partner]=other.relations[actor]=clamp(relation-15);
+        if(actor===g.player||partner===g.player)g.report.push(`${country}拒不屈服于最后通牒（双方关系 -15）。`);
+      }
+    }
+    if(!acceptedForce)return rejected(`${country}拒绝通牒（威慑 ${score} < ${threshold}；耗 20 金、信誉 -6、关系 -15，双方尚未自动开战）`);
+    return accepted(a.region!==undefined?`${country}屈于兵威，割让${g.world.regions[a.region].name}`:`${country}屈于兵威，纳表称臣 20 季`);
+  }
   if(a.type==='gift'){
     if(war)return rejected('双方交战中，无法遣使修好');
     if(!['gold','goods'].includes(a.resource)||!Number.isSafeInteger(a.amount)||a.amount<20||a.amount>60)return rejected('修好赠礼须为 20 至 60 单位金钱或物资');
@@ -135,11 +194,17 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
   }
   if(a.type!=='treaty'||!Object.prototype.hasOwnProperty.call(treatyNames,a.kind))return rejected('未知提案');
   const settlement=a.kind==='peace'||a.kind==='truce';
-  const indemnity=a.indemnity??0,cede=a.cede;
+  const indemnity=a.indemnity??0,cede=a.cede,demandGold=a.demandGold??0,demandRegion=a.demandRegion;
   if(!Number.isSafeInteger(indemnity)||indemnity<0||indemnity>999999999)return rejected('赔款或附礼须为非负整数');
+  if(!Number.isSafeInteger(demandGold)||demandGold<0||demandGold>999999999)return rejected('索赔金额须为非负整数');
+  if(demandGold>0&&a.kind!=='peace')return rejected('仅和谈可附胜方索赔');
+  if(demandGold>0&&other.gold<demandGold&&!consent)return rejected(`${country}国库不足 ${demandGold} 金，无力赔付`);
   if(cede!==undefined&&a.kind!=='peace')return rejected('仅和谈可附割地');
   if(cede!==undefined&&(!Number.isInteger(cede)||g.world.regions[cede]?.owner!==actor||cede===seat(g,actor)||
       !g.world.regions[cede].neighbors.some(v=>g.world.regions[v].owner===partner)))return rejected('只能割让与对方接壤的本国非首府省区');
+  if(demandRegion!==undefined&&a.kind!=='peace')return rejected('仅和谈可索割城池');
+  if(demandRegion!==undefined&&(!Number.isInteger(demandRegion)||g.world.regions[demandRegion]?.owner!==partner||demandRegion===seat(g,partner)||demandRegion===g.world.countries[partner].capital||
+      !g.world.regions[demandRegion].neighbors.some(v=>g.world.regions[v].owner===actor)))return rejected('只能索取与本国接壤的对方非首府省区');
   if(settlement&&!war)return rejected('双方未交战，无须停战或和谈');
   if(!settlement&&war)return rejected('双方处于战争状态，须先议和');
   const old=contracts.find(t=>t.kind===a.kind);
@@ -171,8 +236,10 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
   if(n.gold<envoyCost+indemnity)return rejected('使团经费与附礼共需 '+(envoyCost+indemnity)+' 金');
   const trust=reputation(n);
   const threshold={truce:35,peace:47,passage:33,trade:30,alliance:62,marriage:55,coalition:42,vassal:55}[a.kind];
+  const ws=a.kind==='peace'?warScore(g,actor,partner):0;
+  const wsAdj=ws>0?Math.min(35,Math.floor(ws*0.4)):ws<0?-Math.min(20,Math.floor(-ws*0.25)):0;
   let influence=settlement?Math.min(25,Math.floor(13*armySize(n)/Math.max(30,armySize(other))))+
-    Math.min(24,(g.turn-war!.since)*2)+Math.min(24,Math.floor(indemnity/4))+(cede!==undefined?22:0):Math.min(24,Math.floor(indemnity/4));
+    Math.min(24,(g.turn-war!.since)*2)+Math.min(24,Math.floor(indemnity/4))+(cede!==undefined?22:0)+wsAdj-Math.floor(demandGold/4)-(demandRegion!==undefined?28:0):Math.min(24,Math.floor(indemnity/4));
   if(a.kind==='coalition'&&a.against!==undefined){
     const against=a.against;
     const bordersTarget=g.world.regions.some(r=>r.owner===partner&&r.neighbors.some(v=>g.world.regions[v].owner===against));
@@ -198,8 +265,16 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
         const r=g.world.regions[cede];r.owner=partner;g.provinces[cede].tax=-1;g.provinces[cede].retainedTax=false;
         delete g.provinces[cede].cityUpgrade;
         const home=seat(g,actor);
-        for(const army of n.armies)if(army.region===cede){army.region=home;army.target=null;army.defending=true;}
+        for(const army of n.armies)if(army.region===cede){army.region=home;army.target=null;delete army.sieging;army.defending=true;}
         for(const t of n.talents)if(t.role==='governor'&&t.target===cede){t.role='idle';t.target=-1;}
+      }
+      if(demandGold>0){const paid=Math.min(other.gold,demandGold);other.gold-=paid;n.gold+=paid;}
+      if(demandRegion!==undefined){
+        const dr=g.world.regions[demandRegion];dr.owner=actor;g.provinces[demandRegion].tax=-1;g.provinces[demandRegion].retainedTax=false;
+        delete g.provinces[demandRegion].cityUpgrade;
+        const pHome=seat(g,partner);
+        for(const army of other.armies)if(army.region===demandRegion){army.region=pHome;army.target=null;delete army.sieging;army.defending=true;}
+        for(const t of other.talents)if(t.role==='governor'&&t.target===demandRegion){t.role='idle';t.target=-1;}
       }
     }else if(a.kind==='marriage'){
       n.relations[partner]=other.relations[actor]=clamp(relation+8);
@@ -212,12 +287,13 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
       g.treaties.push({a:actor,b:partner,kind:a.kind,remaining:duration,...(a.kind==='coalition'&&a.against!==undefined?{against:a.against}:{}),...(a.kind==='vassal'?{lord:actor}:{})});
     }
     for(const [from,to] of [[actor,partner],[partner,actor]]){
-      for(const army of g.nations[from].armies)if(army.target!==null&&g.world.regions[army.target].owner===to){
-        army.target=null;army.defending=true;
+      for(const army of g.nations[from].armies){
+        if(army.target!==null&&g.world.regions[army.target].owner===to){army.target=null;army.defending=true;}
+        if(army.sieging!==undefined&&g.world.regions[army.sieging].owner===to){delete army.sieging;army.defending=true;}
       }
     }
   }
-  const terms=(indemnity?(a.kind==='peace'?'，赔款 ':'，附礼 ')+indemnity+' 金':'')+(cede!==undefined?'，割让'+g.world.regions[cede].name:'')+(a.kind==='coalition'&&a.against!==undefined?'（防'+g.world.countries[a.against].name+'）':'');
+  const terms=(indemnity?(a.kind==='peace'?'，赔款 ':'，附礼 ')+indemnity+' 金':'')+(cede!==undefined?'，割让'+g.world.regions[cede].name:'')+(demandGold?'，索赔 '+demandGold+' 金':'')+(demandRegion!==undefined?'，索割'+g.world.regions[demandRegion].name:'')+(a.kind==='coalition'&&a.against!==undefined?'（防'+g.world.countries[a.against].name+'）':'');
   return accepted(country+'接受'+treatyNames[a.kind]+duration+'季，使团费用 '+envoyCost+' 金'+terms+(a.kind==='truce'?'；期满恢复交战':a.kind==='peace'?'；结束战争':a.kind==='marriage'?'；关系 +8，期内互不侵犯':a.kind==='vassal'?'；每季纳贡一成半税入并开放过境互市':'；履约逐季积累关系'));
 }
 export function honorTreaties(g:Game){
@@ -298,7 +374,9 @@ export function analyzeDiplomacy(g:Game,actor:number,partner:number,kind:Pact,ta
       return {willing:false,score:relation,threshold,status,summary:'纳附庸须本国兵力 ≥ 对方 1.6 倍且领地不少于对方',factors,routeHint};
     }
   }
-  let influence=settlement?Math.min(25,Math.floor(13*armySize(n)/Math.max(30,armySize(other))))+Math.min(24,(g.turn-war!.since)*2):0;
+  const ws=kind==='peace'?warScore(g,actor,partner):0;
+  const wsAdj=ws>0?Math.min(35,Math.floor(ws*0.4)):ws<0?-Math.min(20,Math.floor(-ws*0.25)):0;
+  let influence=settlement?Math.min(25,Math.floor(13*armySize(n)/Math.max(30,armySize(other))))+Math.min(24,(g.turn-war!.since)*2)+wsAdj:0;
   if(kind==='coalition'){
     const chosen=against??coalitionTargets(g,actor)[0]?.nation;
     if(chosen!==undefined){
@@ -312,7 +390,7 @@ export function analyzeDiplomacy(g:Game,actor:number,partner:number,kind:Pact,ta
     influence+=vasBonus;
     factors.push(`军威压服 +${vasBonus}`);
   }
-  if(settlement)factors.push(`兵势与战期修正 +${influence}`);
+  if(settlement)factors.push(`兵势、战绩与战期修正 ${influence>=0?'+':''}${influence}${kind==='peace'?`（战绩分 ${ws>=0?'+':''}${ws}）`:''}`);
   const embassy=embassyContactBonus(g,actor,partner);
   if(embassy>0)factors.push(`行人馆接触 +${embassy}`);
   const trustPenalty=Math.max(0,Math.ceil((60-trust)/2));
