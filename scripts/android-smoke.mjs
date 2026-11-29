@@ -138,9 +138,9 @@ if (upgrade) {
   await find(/舆图图例/);
   adb('shell','input','keyevent','4');
   await tap(/^军务$/);
-  await tap(/地图选点行军/);
+  await tap(/^地图选点行军$/);
   await find(/请点击地图省区/);
-  await tap(/取消选点/);
+  await tap(/^取消选点$/);
   await tap(/^政务$/);
   await tap(/^赈济$/);
   await find(/省际调粮/);
