@@ -13,6 +13,7 @@ import { activeStoryLandmarks } from './stories.js';
 import { atlas } from './geography.js';
 import type { World, Region, Point } from './world.js';
 import { AtlasPrint, terrainWash } from './cartography.js';
+import { analyzeThreatLinks, findReliefSource } from './supply-view.js';
 
 export type MapLayer =
   | 'political'
@@ -733,6 +734,39 @@ export class AtlasMap {
         c.fillStyle = this.regionLayerColor(r);
         c.fill(this.paths[r.id]);
       }
+      if (this.live && this.layer === 'diplomacy') {
+        const refOwner =
+          this.selected >= 0 && world.regions[this.selected]
+            ? world.regions[this.selected].owner
+            : this.live.player;
+        for (const r of world.regions) {
+          if (r.owner === refOwner) continue;
+          if (atWar(this.live, refOwner, r.owner)) {
+            c.strokeStyle = 'rgba(155, 42, 30, 0.85)';
+            c.lineWidth = 1.7 / this.width;
+            c.setLineDash([4 / this.width, 3 / this.width]);
+            c.stroke(this.paths[r.id]);
+            c.setLineDash([]);
+          } else if (hasPact(this.live, refOwner, r.owner, ['alliance'])) {
+            c.strokeStyle = 'rgba(34, 82, 118, 0.85)';
+            c.lineWidth = 1.9 / this.width;
+            c.stroke(this.paths[r.id]);
+          }
+        }
+      } else if (this.live && this.layer === 'supply') {
+        const cap = seat(this.live, this.live.player);
+        for (const r of world.regions) {
+          const p = this.live.provinces[r.id];
+          const isFlood = p.disaster?.kind === '洪水' || p.disaster?.kind === '风暴';
+          const isDisconnected = r.owner === this.live.player && (cap < 0 || supplyRoute(this.live, this.live.player, cap, r.id).length === 0);
+          if (!isFlood && !isDisconnected && !this.hungry.includes(r.id)) continue;
+          c.strokeStyle = isFlood ? 'rgba(130, 36, 28, 0.8)' : 'rgba(132, 74, 30, 0.72)';
+          c.lineWidth = 1.2 / this.width;
+          c.setLineDash([2.5 / this.width, 2.5 / this.width]);
+          c.stroke(this.paths[r.id]);
+          c.setLineDash([]);
+        }
+      }
     }
     c.lineCap = 'butt';
     c.strokeStyle = this.layer === 'terrain' ? 'rgba(95,88,65,.46)' : 'rgba(91,85,64,.58)';
@@ -925,6 +959,62 @@ export class AtlasMap {
       this.drawArrow(c, pts, '#1b4958', [], 2.9);
     }
 
+    const threats = g ? analyzeThreatLinks(g, g.player) : [];
+    if (g && threats.length) {
+      for (const tl of threats) {
+        const gate = world.regions[tl.target];
+        if (!gate) continue;
+        if (tl.atRiskSupply.length) {
+          c.strokeStyle = 'rgba(196, 122, 32, 0.86)';
+          c.lineWidth = 1.9 / this.width;
+          c.setLineDash([3.5 / this.width, 2.8 / this.width]);
+          for (const rid of tl.atRiskSupply) {
+            const dst = world.regions[rid];
+            if (!dst) continue;
+            c.beginPath();
+            c.moveTo(gate.x, gate.y);
+            c.lineTo(dst.x, dst.y);
+            c.stroke();
+          }
+          c.setLineDash([]);
+        }
+        if (this.paths[tl.target]) {
+          c.strokeStyle = '#b03425';
+          c.lineWidth = 2.6 / this.width;
+          c.setLineDash([4 / this.width, 2.5 / this.width]);
+          c.stroke(this.paths[tl.target]);
+          c.setLineDash([]);
+        }
+      }
+    }
+
+    if (g && this.selected >= 0 && world.regions[this.selected]?.owner === g.player) {
+      const selP = g.provinces[this.selected];
+      if (selP && (selP.food < 12 || provinceFood(g, this.selected).balance < 0 || selP.disaster)) {
+        const relief = findReliefSource(g, this.selected, g.player);
+        if (relief.open && relief.route.length >= 2) {
+          const pts = relief.route.map((id) => world.regions[id]).filter(Boolean);
+          this.drawArrow(c, pts, '#276e49', [5, 3], 2.3);
+        } else if (!relief.open && relief.blocks.length) {
+          c.strokeStyle = '#a83324';
+          c.lineWidth = 2.5 / this.width;
+          c.setLineDash([3 / this.width, 2.5 / this.width]);
+          for (const bid of relief.blocks) {
+            if (this.paths[bid]) c.stroke(this.paths[bid]);
+          }
+          c.setLineDash([]);
+        }
+      }
+    }
+
+    if (g?.story?.id === 'tutorial' && !g.story.ended && g.story.landmarks.length >= 3) {
+      const [city, gate, source] = g.story.landmarks;
+      if (supplyRoute(g, g.player, city, source).length === 0) {
+        const pts = [source, gate, city].map((id) => world.regions[id]).filter(Boolean);
+        if (pts.length >= 2) this.drawArrow(c, pts, '#9f4a36', [5, 3], 2.2);
+      }
+    }
+
     if (this.selected >= 0 && this.paths[this.selected]) {
       c.strokeStyle = '#fff8d3';
       c.lineWidth = 4 / this.width;
@@ -1015,6 +1105,45 @@ export class AtlasMap {
           const r = world.regions[t.blocked];
           drawTextLabel('× 断路', sx(r), sy(r) + 9, 12, true);
         }
+      for (const tl of threats) {
+        const r = world.regions[tl.target];
+        if (!r) continue;
+        const tx = sx(r) - 11,
+          ty = sy(r) - 10;
+        if (tx < -10 || tx > w + 10 || ty < 0 || ty > h) continue;
+        c.fillStyle = '#9e2b1f';
+        c.strokeStyle = '#fff3d6';
+        c.lineWidth = 1;
+        c.fillRect(tx - 6, ty - 6, 12, 12);
+        c.strokeRect(tx - 6, ty - 6, 12, 12);
+        c.fillStyle = '#fff5dc';
+        c.font = '700 8.5px "Noto Serif CJK SC", SimSun, serif';
+        c.textAlign = 'center';
+        c.fillText('危', tx, ty + 3);
+      }
+      if (g.story?.id === 'tutorial' && !g.story.ended && g.story.landmarks.length >= 3) {
+        const tags: [number, string, string][] = [
+          [g.story.landmarks[0], '缺粮', '#9e382b'],
+          [g.story.landmarks[1], '关隘', '#7a541f'],
+          [g.story.landmarks[2], '粮源', '#286446'],
+        ];
+        for (const [rid, lbl, bg] of tags) {
+          const r = world.regions[rid];
+          if (!r) continue;
+          const bx = sx(r),
+            by = sy(r) - 18;
+          if (bx < 12 || bx > w - 12 || by < 12 || by > h - 6) continue;
+          c.fillStyle = bg;
+          c.fillRect(bx - 13, by - 7, 26, 13);
+          c.strokeStyle = '#f6edd5';
+          c.lineWidth = 0.8;
+          c.strokeRect(bx - 13, by - 7, 26, 13);
+          c.fillStyle = '#fff8e6';
+          c.font = '700 8.5px "Noto Serif CJK SC", SimSun, serif';
+          c.textAlign = 'center';
+          c.fillText(lbl, bx, by + 2.8);
+        }
+      }
     }
 
     // Build region priority list for collision-free placement of capitals, landmarks, force pills, and city names

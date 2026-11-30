@@ -1143,10 +1143,36 @@ html[data-ui-scale="large"] {
   padding: .2rem .48rem;
   font-size: .78rem;
 }
+.crisis-bar {
+  background: #fbe8e2;
+  border: 1px solid #c96a57;
+  border-left: 4px solid #a63424;
+  border-radius: 5px;
+  padding: .42rem .55rem;
+  margin-bottom: .4rem;
+  font-size: .82rem;
+}
+.crisis-bar .actions {
+  margin-top: .32rem;
+}
 .chart-canvas {
   background: #f6f0de;
 }
 @media (max-width: 900px) {
+  .top {
+    gap: .35rem;
+    padding: .25rem max(.55rem, env(safe-area-inset-right)) .25rem max(.55rem, env(safe-area-inset-left));
+  }
+  .top .stores {
+    gap: .45rem;
+  }
+  .top .stores span {
+    font-size: .78rem;
+  }
+  .mapbar [data-do="zoom-in"],
+  .mapbar [data-do="zoom-out"] {
+    display: none;
+  }
   .todo-strip {
     top: 102px;
     left: max(8px, env(safe-area-inset-left));

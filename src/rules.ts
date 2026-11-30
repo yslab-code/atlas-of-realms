@@ -274,8 +274,16 @@ export function createGame(source:World,options:Options):Game {
   for(const focus of focuses)addTalent(n,focus,1,world.seed,c.id);return n;
  });
  const playstyle:Playstyle=options.playstyle??(options.story?'story':options.challenge?'challenge':'deep');
+ const playerCapName=world.regions[world.countries[options.player].capital]?.name??world.countries[options.player].name;
+ const playerOwned=world.regions.filter(r=>r.owner===options.player);
+ const playerPop=playerOwned.reduce((s,r)=>s+provinces[r.id].population,0);
+ const adjNeighbors=new Set<string>();
+ for(const r of playerOwned)for(const v of r.neighbors)if(world.regions[v].owner!==options.player)adjNeighbors.add(world.countries[world.regions[v].owner].name);
+ const firstReport=options.story||options.challenge
+  ?['春季国报已送达。点击省区了解供粮与民情。']
+  :[`治所${playerCapName}开国（辖 ${playerOwned.length} 省、人口 ${playerPop}），接壤${[...adjNeighbors].slice(0,3).join('、')||'四方'}。先巡视边关存粮与通商路口。`];
  const g:Game={schemaVersion:1,world,player:options.player,turn:1,rng:(world.seed^0x762391)>>>0,nations,provinces,treaties:[],trades:[],
- report:['春季国报已送达。点击省区了解供粮与民情。'],victory:'',mode:options.victory??'sandbox',streak:0,modifier:false,modified:false,story:null,
+ report:firstReport,victory:'',mode:options.victory??'sandbox',streak:0,modifier:false,modified:false,story:null,
  disasterRate:limit(options.disaster??(world.options.disasters/2),0,1),forecast:[],offers:[],cityScale:7,
  playstyle,aiDifficulty:options.aiDifficulty??'normal',...(options.challenge?{challengeId:options.challenge}:{})};
  if(options.story)g.story=makeStory(g,options.story,options.adapted??false);

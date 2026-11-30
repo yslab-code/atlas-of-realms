@@ -193,6 +193,20 @@ function reliefSource(g:Game,s:Story,preferred:number){
   return {kind:'treasury' as const,id:cap,owner,amount:Math.min(18,Math.floor(g.nations[owner].grain-20))};
  return {kind:'none' as const,id:preferred,owner,amount:Math.floor(provAvail(preferred))};
 }
+export function tutorialDebrief(g:Game):{routeLabel:string;detail:string;altHint:string}|null{
+ const s=g.story;
+ if(!s||s.id!=='tutorial')return null;
+ const [city,pass]=s.landmarks,n=g.nations[g.player],other=s.partner;
+ const captured=g.world.regions[pass]?.owner===g.player;
+ const troops=n.armies.reduce((sum,a)=>sum+a.troops,0);
+ const rel=n.relations[other]??0;
+ const routeLabel=captured?'据关转运（武力夺关）':'缔约通粮（外交借道）';
+ const detail=`${routeLabel}：第 ${g.turn} 季结案 · 剩余兵力 ${troops} 人 · 国库 ${n.gold} 金 · ${g.world.regions[city]?.name??'京畿'}存粮 ${g.provinces[city]?.food??0} · 与${g.world.countries[other]?.name??'邻国'}关系 ${rel}。`;
+ const altHint=captured
+  ?'另一种做法：在「外交」与石梁签「通行」或「通商」约，一兵不损即可借道送粮。'
+  :'另一种做法：选中京畿军团直接点击石门关，试着强攻夺关并控制粮道咽喉。';
+ return {routeLabel,detail,altHint};
+}
 export function storyObjectives(g:Game):Objective[]{
  const s=g.story;if(!s)return [];
  const [city,pass,source,second]=s.landmarks,n=g.nations[g.player],c=s.chronicle??fresh(s,g.turn);
