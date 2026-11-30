@@ -876,14 +876,14 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
     gap: .4rem;
   }
   .top button {
-    min-height: 34px;
+    min-height: 38px;
     padding: .2rem .55rem;
   }
   .tools {
     top: 43px;
   }
   .tools button {
-    min-height: 36px;
+    min-height: 38px;
     padding: .24rem .5rem;
     font-size: .8rem;
   }
@@ -1190,5 +1190,23 @@ html[data-ui-scale="large"] {
   }
   .guide-card {
     max-width: min(320px, 86vw);
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 410px) {
+  .top button,
+  .tools button,
+  .mapbar button,
+  .todo-chip {
+    min-height: 40px !important;
+    min-width: 40px;
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) and (min-height: 411px) {
+  .top button,
+  .tools button,
+  .mapbar button,
+  .todo-chip {
+    min-height: 44px !important;
+    min-width: 44px;
   }
 }

@@ -171,6 +171,7 @@ let briefTimer = 0;
 let undoStack: string[] = [];
 let seasonBrief: SeasonEvent[] = [];
 let replayTab: 'map' | 'chart' = 'map';
+let hallFilter: 'all' | 'victory' = 'all';
 type UiScale = 'compact' | 'normal' | 'large';
 const uiScaleKey = 'atlas.ui.scale.v1';
 let uiScale: UiScale = (() => {
@@ -466,14 +467,20 @@ function openCodex(section: 'codex' | 'ach' | 'hall' = 'codex') {
       return `<div class="card ${done ? 'edict-card' : ''}"><b>${done ? '✓ ' : ''}[${esc(a.badge)}] ${esc(a.title)}</b><p class="hint">${esc(a.desc)}${done ? ' · 已达成' : ' · 未解锁'}</p></div>`;
     }).join('');
   } else {
-    body = meta.hall.length
-      ? meta.hall
+    const visibleHall =
+      hallFilter === 'victory'
+        ? meta.hall.filter((h) => !h.outcome || h.outcome === 'victory')
+        : meta.hall;
+    const filterBar = `<div class="actions">${button(`全部战绩 (${meta.hall.length})`, 'hall-filter-all', hallFilter === 'all' ? 'on' : '')}${button('仅看凯旋', 'hall-filter-victory', hallFilter === 'victory' ? 'on' : '')}</div>`;
+    body = visibleHall.length
+      ? filterBar +
+        visibleHall
           .map((h) => {
             const outLabel = h.outcome === 'defeat' ? '未竟' : h.outcome === 'rank' ? '评比' : '凯旋';
             return `<div class="card ${h.outcome === 'defeat' ? '' : 'edict-card'}"><b>${esc(h.nation)} · ${esc(h.mode)} · ${outLabel}</b><p>${esc(h.ending)}</p><p class="hint">${esc(h.seasonLabel)}（${h.turn} 季） · 领地 ${h.owned}/${h.regions} 省 · ${esc(difficultyNames[h.difficulty as Difficulty] ?? h.difficulty)}</p></div>`;
           })
           .join('')
-      : '<div class="card"><p class="hint">尚无通关节录。完成一局统一、商贸、挑战或故事结局后将自动载入本殿。</p></div>';
+      : filterBar + '<div class="card"><p class="hint">尚无符合筛选的战绩记录。完成一局统一、商贸、挑战或故事结局后将自动载入本殿。</p></div>';
   }
   dialog('典章与战绩殿堂', `${tabsHtml}${body}`, '万国舆图');
 }
@@ -1937,6 +1944,11 @@ document.addEventListener('click', (e) => {
     openCodex(sub);
     return;
   }
+  if (id === 'hall-filter-all' || id === 'hall-filter-victory') {
+    hallFilter = id === 'hall-filter-victory' ? 'victory' : 'all';
+    openCodex('hall');
+    return;
+  }
   if (id.startsWith('replay-tab-')) {
     replayTab = id.slice(11) === 'chart' ? 'chart' : 'map';
     openReplay();
@@ -2192,6 +2204,12 @@ document.addEventListener('click', (e) => {
     ratio = [0.3, 0.45, 0.55, 0.7, 0.85][roll(5)];
     disaster = roll(3);
     generate();
+    if (!chosenStory && playstyle === 'quick') {
+      for (let tries = 0; tries < 16 && !isValidQuickOpening(world, player); tries++) {
+        seed = rnd();
+        generate();
+      }
+    }
     return;
   }
   if (id === 'apply-map' || id === 'reroll') {
