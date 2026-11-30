@@ -1286,6 +1286,23 @@ export class AtlasMap {
         c.fillRect(xx - 0.7, yy - 2.8, 1.4, 4.1);
         c.fillRect(xx - 0.7, yy + 2.3, 1.4, 1.4);
       }
+      for (const m of g.mandates ?? []) {
+        if (m.status !== 'active') continue;
+        const r = world.regions[m.regionId];
+        if (!r || r.owner !== g.player) continue;
+        const mx = sx(r) + 11,
+          my = sy(r) + 8;
+        if (!visible(mx, my)) continue;
+        c.fillStyle = '#94621f';
+        c.fillRect(mx - 6, my - 6, 12, 12);
+        c.strokeStyle = '#f5e4b8';
+        c.lineWidth = 0.8;
+        c.strokeRect(mx - 6, my - 6, 12, 12);
+        c.fillStyle = '#fff7df';
+        c.font = '700 8px "Noto Serif CJK SC", SimSun, serif';
+        c.textAlign = 'center';
+        c.fillText('诏', mx, my + 2.8);
+      }
     }
 
     // 3. Draw Force Badges (top-right of city anchor) & City Names (below city anchor) in unified collision table

@@ -1,4 +1,4 @@
-import {addChronicle,addEdict,aptitude,atWar,hasPact,openEdge,order,provinceFood,reputation,seat,supplyRoute,type Game,type Result} from './rules.js';
+import {addChronicle,addEdict,adjustTalentLoyalty,aptitude,atWar,hasPact,openEdge,order,provinceFood,reputation,seat,supplyRoute,talentLoyalty,type Game,type Result} from './rules.js';
 import {chronicle} from './stories.js';
 declare module './rules.js' { interface Game {councilTurn?:number;councilHistory?:Record<string,number>} }
 type Cost=Partial<Record<'gold'|'grain'|'goods',number>>;
@@ -131,6 +131,7 @@ function audience(g:Game):Decision|null{
       if(oldInsp){oldInsp.role='idle';oldInsp.target=-1;}
       revExec.role='inspector';revExec.target=revR.macro;
       (revExec.deeds??=[]).push(`第${g.turn}季：因${revR.name}赈绩升任巡按`);
+      adjustTalentLoyalty(revExec,15,`第${g.turn}季：考绩升任巡按 (+15)`);
       addChronicle(g,'mandate',`${revExec.name}考绩升巡按`,`春考核验${revR.name}赈务有功，晋${revExec.name}为第 ${revR.macro+1} 大区巡按。`,[revR.id]);
      }),
      choice('reward',`赐金升才留任`,'赐 20 金赏励，当地民心 +5，且若才能未满 5 则提升 +1。',{gold:20},()=>{
@@ -139,11 +140,13 @@ function audience(g:Game):Decision|null{
       if(revExec.skill<5)revExec.skill++;
       revExec.rewardedUntil=g.turn+8;
       (revExec.deeds??=[]).push(`第${g.turn}季：春考${revR.name}赈绩赐赏升才`);
+      adjustTalentLoyalty(revExec,10,`第${g.turn}季：春考赐金升才留任 (+10)`);
       addChronicle(g,'mandate',`${revExec.name}受赏留郡`,`春考赏勉${revExec.name} 20 金，${revR.name}民心大振。`,[revR.id]);
      }),
      choice('record','录功照常留郡','录其赈绩于官册，照常留任太守。',{},()=>{
       doneM.reviewed=true;
       (revExec.deeds??=[]).push(`第${g.turn}季：${revR.name}赈绩录功`);
+      adjustTalentLoyalty(revExec,5,`第${g.turn}季：春考赈绩录功 (+5)`);
      })
     ]
    };
@@ -175,10 +178,13 @@ function audience(g:Game):Decision|null{
    (routeOpen?'粮道畅通，同一笔 24 粮只能先保一处。':'往'+poorProvince.name+'粮道受阻，已切为可执行替案。');
 
   const allyDepot=own.find(r=>r.id!==poorProvince.id&&r.id!==frontierGuard.id&&supplyRoute(g,g.player,r.id,poorProvince.id).length>0&&g.provinces[r.id].food>=32);
+  const frontGuardGeneral=n.talents.find(t=>t.role==='general'&&n.armies.some(a=>a.id===t.target&&a.region===frontierGuard.id));
   if(routeOpen&&canAfford){
    const opts:Choice[]=[
     choice('relief',`开仓赈民（${poorProvince.name}）`,`拨 24 粮交${exec?.name??'守令'}跨季办理，预计${poorProvince.name}过冬无虞（${speedText}）；边军口粮须另筹。`,{grain:24},()=>{
      if(exec&&exec.role==='idle'){exec.role='governor';exec.target=poorProvince.id;}
+     if(exec)adjustTalentLoyalty(exec,10,`第${g.turn}季：奉诏办赈${poorProvince.name}获信任 (+10)`);
+     if(frontGuardGeneral)adjustTalentLoyalty(frontGuardGeneral,-8,`第${g.turn}季：${frontierGuard.name}争粮未获优先 (-8)`);
      (g.mandates??=[]).push({
       id:`relief-${poorProvince.id}-${g.turn}`,kind:'relief_commission',title:`${poorProvince.name}奉诏赈济`,
       sponsorTalentId:sponsor?.id,executorTalentId:exec?.id,regionId:poorProvince.id,altRegionId:frontierGuard.id,
@@ -192,6 +198,8 @@ function audience(g:Game):Decision|null{
      if(frontRouteOpen)pFront.food+=20;
      else n.grain+=6;
      morale(pFront,3);
+     if(frontGuardGeneral)adjustTalentLoyalty(frontGuardGeneral,10,`第${g.turn}季：朝廷优先保${frontierGuard.name}军储 (+10)`);
+     if(exec)adjustTalentLoyalty(exec,-8,`第${g.turn}季：${poorProvince.name}请赈未获足额 (-8)`);
      addChronicle(g,'mandate',`先保${frontierGuard.name}边军`,
       `御批先保${frontierGuard.name}军需，${poorProvince.name}未获足额赈济。`,[frontierGuard.id,poorProvince.id]);
     })
@@ -200,6 +208,8 @@ function audience(g:Game):Decision|null{
     opts.push(choice('dual',`两仓共济（京仓12+${allyDepot.name}12）`,`京仓出 12 粮并由${allyDepot.name}协出 12 粮共充 24 赈额，同时留足边军口粮与省仓周转。`,{grain:12},()=>{
      g.provinces[allyDepot.id].food-=12;
      if(exec&&exec.role==='idle'){exec.role='governor';exec.target=poorProvince.id;}
+     if(exec)adjustTalentLoyalty(exec,5,`第${g.turn}季：两仓共济办赈${poorProvince.name} (+5)`);
+     if(frontGuardGeneral)adjustTalentLoyalty(frontGuardGeneral,5,`第${g.turn}季：两仓共济兼顾${frontierGuard.name}边防 (+5)`);
      (g.mandates??=[]).push({
       id:`relief-${poorProvince.id}-${g.turn}`,kind:'relief_commission',title:`${poorProvince.name}两仓合赈`,
       sponsorTalentId:sponsor?.id,executorTalentId:exec?.id,regionId:poorProvince.id,altRegionId:allyDepot.id,
@@ -243,6 +253,26 @@ function audience(g:Game):Decision|null{
     ]
    };
   }
+ }
+ const disgruntled=n.talents.find(t=>talentLoyalty(t)<45);
+ if(year>=5&&disgruntled&&ready('remonstrance',10)){
+  const prevNote=disgruntled.ledger?.slice(-1)[0]??'往年朝议未遂所请';
+  return {
+   id:'remonstrance-'+year,
+   title:`直谏 · ${disgruntled.name}陈旧事请命`,
+   text:`${disgruntled.name}（忠心 ${talentLoyalty(disgruntled)}）追述「${prevNote}」，恳请朝廷体恤下情以安僚属之心。`,
+   options:[
+    choice('appease','补拨安抚旧臣','支 25 金示信抚慰，'+disgruntled.name+'忠心 +20（若任地方则民心 +4）。',{gold:25},()=>{
+     adjustTalentLoyalty(disgruntled,20,`第${g.turn}季：直谏获朝廷补拨安抚 (+20)`);
+     if(disgruntled.role==='governor'&&g.provinces[disgruntled.target])morale(g.provinces[disgruntled.target],4);
+     addChronicle(g,'mandate',`抚慰${disgruntled.name}`,`朝廷纳${disgruntled.name}直谏并赐抚慰，君臣芥蒂冰释。`,disgruntled.role==='governor'?[disgruntled.target]:[]);
+    }),
+    choice('reassign','申明中枢法度','不耗国库、研策 +6，但'+disgruntled.name+'忠心 -8。',{},()=>{
+     n.research+=6;
+     adjustTalentLoyalty(disgruntled,-8,`第${g.turn}季：直谏未纳、仍申法度 (-8)`);
+    })
+   ]
+  };
  }
  const lost=g.lostProvince;
  if(lost&&g.turn-lost.turn<=2&&g.world.regions[lost.region]?.owner!==g.player&&ready('loss',6)){

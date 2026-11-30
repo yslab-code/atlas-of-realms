@@ -3,6 +3,7 @@
 import {
   aptitude,
   previewOrder,
+  talentLoyalty,
   type Action,
   type Game,
   type Role,
@@ -89,10 +90,15 @@ export function talentDossier(g: Game, t: Talent, selected: number) {
   const statusNotes: string[] = [];
   if (t.rewardedUntil && t.rewardedUntil >= g.turn) statusNotes.push(`受赏劝勉中（至第 ${t.rewardedUntil} 季）`);
   if (n.studyingTalent?.talentId === t.id) statusNotes.push(`学舍进修中（${n.studyingTalent.progress} / 4）`);
+  const loy = talentLoyalty(t);
+  const loyTag = loy >= 80 ? '死忠 · 适任+1' : loy >= 55 ? '信赖' : loy >= 40 ? '平平' : '心存芥蒂 · 适任-1';
   const deedsHtml = t.deeds?.length
     ? `<details class="small"><summary>功绩履历（${t.deeds.length} 条）</summary><ul>${t.deeds.slice(-6).reverse().map((d) => `<li>${esc(d)}</li>`).join('')}</ul></details>`
     : '';
-  return `<div class="talent-dossier"><figure class="portrait-leaf">${art(g, t)}<figcaption>${plate(g, t) < 6 ? '历史人物 · 艺术演绎' : '本局架空人物'}</figcaption></figure><div class="dossier-facts"><h3>${esc(t.name)}</h3><p>${discipline[t.focus]} · 才能 ${t.skill}${statusNotes.length ? ' · ' + esc(statusNotes.join(' / ')) : ''}</p><p class="hint">${esc(mandateNote)}</p><dl><div><dt>现职</dt><dd>${esc(post(g, t))}</dd></div><div><dt>致仕</dt><dd>第 ${t.retire} 季</dd></div></dl>${deedsHtml}<form class="appointment" data-form="appoint"><label>任命职务<select name="role">${opts(
+  const ledgerHtml = t.ledger?.length
+    ? `<details class="small" open><summary>君臣记账（忠心 ${loy} · ${loyTag}）</summary><ul>${t.ledger.slice(-4).reverse().map((d) => `<li>${esc(d)}</li>`).join('')}</ul></details>`
+    : `<p class="hint">忠心：${loy}（${loyTag}）</p>`;
+  return `<div class="talent-dossier"><figure class="portrait-leaf">${art(g, t)}<figcaption>${plate(g, t) < 6 ? '历史人物 · 艺术演绎' : '本局架空人物'}</figcaption></figure><div class="dossier-facts"><h3>${esc(t.name)}</h3><p>${discipline[t.focus]} · 才能 ${t.skill}${statusNotes.length ? ' · ' + esc(statusNotes.join(' / ')) : ''}</p><p class="hint">${esc(mandateNote)}</p><dl><div><dt>现职</dt><dd>${esc(post(g, t))}</dd></div><div><dt>致仕</dt><dd>第 ${t.retire} 季</dd></div></dl>${ledgerHtml}${deedsHtml}<form class="appointment" data-form="appoint"><label>任命职务<select name="role">${opts(
     [
       ['governor', '地方官'],
       ['inspector', '巡按（大区）'],
