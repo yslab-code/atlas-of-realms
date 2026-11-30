@@ -9,6 +9,7 @@ export interface ThreatLink {
   kind: 'march' | 'siege';
   atRiskSupply: number[];
   atRiskTrades: number;
+  atRiskTradeIndices: number[];
 }
 
 export interface ReliefOption {
@@ -82,9 +83,12 @@ export function analyzeThreatLinks(g: Game, actor = g.player): ThreatLink[] {
         atRiskSupply.push(rid);
       }
     }
-    const atRiskTrades = g.trades.filter(
-      (t) => (t.buyer === actor || t.seller === actor) && t.route.includes(item.target),
-    ).length;
+    const atRiskTradeIndices: number[] = [];
+    g.trades.forEach((t, idx) => {
+      if ((t.buyer === actor || t.seller === actor) && t.route.includes(item.target)) {
+        atRiskTradeIndices.push(idx);
+      }
+    });
     links.push({
       target: item.target,
       from: item.from,
@@ -92,7 +96,8 @@ export function analyzeThreatLinks(g: Game, actor = g.player): ThreatLink[] {
       troops: item.troops,
       kind: item.kind,
       atRiskSupply,
-      atRiskTrades,
+      atRiskTrades: atRiskTradeIndices.length,
+      atRiskTradeIndices,
     });
   }
   return links.sort(

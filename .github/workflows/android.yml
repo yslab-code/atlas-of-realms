@@ -10,7 +10,7 @@ on:
         description: 'Publish the tested main commit under this version tag'
         required: true
         type: string
-        default: 'v6.2.1'
+        default: 'v6.3.0'
 permissions:
   contents: read
 jobs:

@@ -217,6 +217,7 @@ export class AtlasMap {
   private owners = '';
   private edges: Edge[] = [];
   private cues: (MapCue & { started: number; duration: number })[] = [];
+  private pulseTimer = 0;
 
   triggerCues(list: MapCue[]) {
     if (!list.length) return;
@@ -294,6 +295,10 @@ export class AtlasMap {
   }
 
   setWorld(w: World, inset = 0) {
+    if (this.pulseTimer) {
+      clearTimeout(this.pulseTimer);
+      this.pulseTimer = 0;
+    }
     this.w = w;
     this.live = null;
     this.draftOverlay = null;
@@ -909,21 +914,27 @@ export class AtlasMap {
     c.translate(ox, oy);
     c.scale(this.width, this.height);
     const g = this.live;
+    const threats = g ? analyzeThreatLinks(g, g.player) : [];
+    const threatenedTrades = new Set<number>();
+    for (const tl of threats) {
+      for (const idx of tl.atRiskTradeIndices) threatenedTrades.add(idx);
+    }
     if (g) {
-      for (const t of g.trades) {
-        if (t.buyer !== g.player && t.seller !== g.player) continue;
+      g.trades.forEach((t, idx) => {
+        if (t.buyer !== g.player && t.seller !== g.player) return;
+        const atRisk = threatenedTrades.has(idx);
         c.beginPath();
         t.route.forEach((id, i) => {
           const r = world.regions[id];
           if (!i) c.moveTo(r.x, r.y);
           else c.lineTo(r.x, r.y);
         });
-        c.strokeStyle = t.blocked === null ? '#447157' : '#9e5944';
-        c.lineWidth = 1.9 / this.width;
-        c.setLineDash([5 / this.width, 3 / this.width]);
+        c.strokeStyle = atRisk ? '#c9521e' : t.blocked === null ? '#447157' : '#9e5944';
+        c.lineWidth = (atRisk ? 2.5 : 1.9) / this.width;
+        c.setLineDash((atRisk ? [6, 2.5] : [5, 3]).map((v) => v / this.width));
         c.stroke();
         c.setLineDash([]);
-      }
+      });
     }
 
     // Draw reachable target rings / lines when player selects an owned city with troops
@@ -959,11 +970,14 @@ export class AtlasMap {
       this.drawArrow(c, pts, '#1b4958', [], 2.9);
     }
 
-    const threats = g ? analyzeThreatLinks(g, g.player) : [];
     if (g && threats.length) {
       for (const tl of threats) {
+        const fromReg = world.regions[tl.from];
         const gate = world.regions[tl.target];
         if (!gate) continue;
+        if (fromReg && fromReg.id !== gate.id) {
+          this.drawArrow(c, [fromReg, gate], '#b8291d', tl.kind === 'siege' ? [2.5, 2.5] : [6, 2.5], 2.4);
+        }
         if (tl.atRiskSupply.length) {
           c.strokeStyle = 'rgba(196, 122, 32, 0.86)';
           c.lineWidth = 1.9 / this.width;
@@ -1009,10 +1023,39 @@ export class AtlasMap {
 
     if (g?.story?.id === 'tutorial' && !g.story.ended && g.story.landmarks.length >= 3) {
       const [city, gate, source] = g.story.landmarks;
-      if (supplyRoute(g, g.player, city, source).length === 0) {
+      const routeBlocked = supplyRoute(g, g.player, city, source).length === 0;
+      const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const phase = ((Date.now() % 1600) / 1600);
+      if (routeBlocked) {
         const pts = [source, gate, city].map((id) => world.regions[id]).filter(Boolean);
-        if (pts.length >= 2) this.drawArrow(c, pts, '#9f4a36', [5, 3], 2.2);
+        if (pts.length >= 2) {
+          c.save();
+          c.lineDashOffset = (-phase * 24) / this.width;
+          this.drawArrow(c, pts, '#9f4a36', [5, 3], 2.2);
+          c.restore();
+        }
       }
+      const focusId = this.selected < 0 ? city : routeBlocked ? gate : city;
+      const focusReg = world.regions[focusId];
+      if (focusReg) {
+        const rPx = (11 + phase * 12) / this.width;
+        c.save();
+        c.strokeStyle = `rgba(179, 54, 34, ${1 - phase * 0.75})`;
+        c.lineWidth = 2.2 / this.width;
+        c.beginPath();
+        c.ellipse(focusReg.x, focusReg.y, rPx, rPx * 1.67, 0, 0, Math.PI * 2);
+        c.stroke();
+        c.restore();
+      }
+      if (!reduceMotion && !this.pulseTimer) {
+        this.pulseTimer = window.setTimeout(() => {
+          this.pulseTimer = 0;
+          this.invalidate();
+        }, 90);
+      }
+    } else if (this.pulseTimer) {
+      clearTimeout(this.pulseTimer);
+      this.pulseTimer = 0;
     }
 
     if (this.selected >= 0 && this.paths[this.selected]) {
@@ -1302,6 +1345,47 @@ export class AtlasMap {
         c.font = '700 8px "Noto Serif CJK SC", SimSun, serif';
         c.textAlign = 'center';
         c.fillText('诏', mx, my + 2.8);
+      }
+      if (this.layer === 'diplomacy') {
+        const refOwner =
+          this.selected >= 0 && world.regions[this.selected]
+            ? world.regions[this.selected].owner
+            : g.player;
+        for (const co of world.countries) {
+          if (co.id === refOwner) continue;
+          const cr = world.regions[seat(g, co.id)];
+          if (!cr) continue;
+          const badge = atWar(g, refOwner, co.id) ? { t: '战', bg: '#8f2d22' } : hasPact(g, refOwner, co.id, ['alliance']) ? { t: '盟', bg: '#28597a' } : null;
+          if (!badge) continue;
+          const bx = sx(cr) + 12, by = sy(cr) - 10;
+          if (!visible(bx, by)) continue;
+          c.fillStyle = badge.bg;
+          c.fillRect(bx - 6, by - 6, 12, 12);
+          c.strokeStyle = '#f6edd5';
+          c.lineWidth = 0.8;
+          c.strokeRect(bx - 6, by - 6, 12, 12);
+          c.fillStyle = '#fff8e6';
+          c.font = '700 8px "Noto Serif CJK SC", SimSun, serif';
+          c.textAlign = 'center';
+          c.fillText(badge.t, bx, by + 2.8);
+        }
+      } else if (this.layer === 'supply') {
+        const cap = seat(g, g.player);
+        for (const r of world.regions) {
+          if (r.owner !== g.player) continue;
+          if (cap >= 0 && supplyRoute(g, g.player, cap, r.id).length > 0) continue;
+          const bx = sx(r) + 11, by = sy(r) - 10;
+          if (!visible(bx, by)) continue;
+          c.fillStyle = '#8f4a1d';
+          c.fillRect(bx - 6, by - 6, 12, 12);
+          c.strokeStyle = '#f6edd5';
+          c.lineWidth = 0.8;
+          c.strokeRect(bx - 6, by - 6, 12, 12);
+          c.fillStyle = '#fff8e6';
+          c.font = '700 8px "Noto Serif CJK SC", SimSun, serif';
+          c.textAlign = 'center';
+          c.fillText('断', bx, by + 2.8);
+        }
       }
     }
 

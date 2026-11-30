@@ -29,6 +29,7 @@ import {
   recoverLegacyState,
   reputation,
   seasonName,
+  supplyRoute,
   traitDescription,
   treatyNames,
   diplomaticStatus,
@@ -1243,9 +1244,29 @@ function renderDock() {
       ? `<div class="warn-banner"><b>⚠ 细作预警：</b>外使潜图${esc(r.name)}！${button('查访反制(25金)', 'quick-counter-' + selected, 'danger')}</div>`
       : '';
   const threat = r.owner === g.player ? analyzeThreatLinks(g, g.player).find((t) => t.target === selected) : undefined;
-  const threatBanner = threat
-    ? `<div class="crisis-bar"><b>⚔ 边情危机：</b>${esc(g.world.countries[threat.enemyNation]?.name ?? '敌军')} ${threat.troops} 兵${threat.kind === 'siege' ? '正在围守削防' : '正逼近本城'}${threat.atRiskSupply.length || threat.atRiskTrades ? `（失守将影响 ${threat.atRiskSupply.length} 城供粮${threat.atRiskTrades ? `、${threat.atRiskTrades} 路商约` : ''}）` : ''}。<div class="actions">${button('调近军驰援', 'crisis-reinforce-' + selected, 'primary')}${button('紧急调粮', 'quick-transfer-to')}${button('遣使交涉', 'open-diplomacy-' + threat.enemyNation)}</div></div>`
-    : '';
+  let threatBanner = '';
+  if (threat) {
+    const reachCand = g.nations[g.player].armies
+      .filter((a) => a.troops > 0 && a.target === null && a.region !== selected)
+      .map((a) => previewCombat(g, g.player, a.id, selected, Math.ceil(a.troops * 0.5)))
+      .filter((chk) => chk.route.length >= 2)
+      .sort((a, b) => a.eta - b.eta || a.totalRation - b.totalRation)[0];
+    const reinforceLabel = reachCand ? `调近军驰援（${reachCand.eta}季·耗${reachCand.totalRation}粮）` : '调近军驰援（无近军）';
+    const reliefInfo = findReliefSource(g, selected, g.player);
+    const reliefLabel =
+      reliefInfo.open && reliefInfo.source >= 0
+        ? `紧急调粮（${g.world.regions[reliefInfo.source].name}存${g.provinces[reliefInfo.source].food}）`
+        : '紧急调粮（需借道/购粮）';
+    const foeWar = atWar(g, g.player, threat.enemyNation);
+    const dipCost = analyzeDiplomacy(g, g.player, threat.enemyNation, foeWar ? 'peace' : 'truce');
+    const dipLabel = dipCost.willing
+      ? `遣使交涉（${foeWar ? '可议和' : '可停战'}）`
+      : dipCost.counterOffer
+        ? `遣使交涉（附礼${dipCost.counterOffer.indemnity}金）`
+        : `遣使交涉（暂拒差${Math.max(1, dipCost.threshold - dipCost.score)}分）`;
+    const tradeShortcut = !reliefInfo.open ? button('去外交购粮', 'go-trade') : '';
+    threatBanner = `<div class="crisis-bar"><b>⚔ 边情危机：</b>${esc(g.world.countries[threat.enemyNation]?.name ?? '敌军')} ${threat.troops} 兵${threat.kind === 'siege' ? '正在围守削防' : '正逼近本城'}${threat.atRiskSupply.length || threat.atRiskTrades ? `（失守将影响 ${threat.atRiskSupply.length} 城供粮${threat.atRiskTrades ? `、${threat.atRiskTrades} 路商约` : ''}）` : ''}。<div class="actions">${button(reinforceLabel, 'crisis-reinforce-' + selected, 'primary')}${button(reliefLabel, 'quick-transfer-to')}${tradeShortcut}${button(dipLabel, 'open-diplomacy-' + threat.enemyNation)}</div></div>`;
+  }
   const reliefHint =
     r.owner === g.player && (p.food < 12 || food.balance < 0 || p.disaster)
       ? `<p class="hint"><b>粮道诊察：</b>${esc(findReliefSource(g, selected, g.player).text)}</p>`
@@ -1288,6 +1309,13 @@ function refresh() {
   const alerts = (storyDecision(g) ? 1 : 0) + g.offers.length;
   const tabLabel = (t: string) => (t === '国报' && alerts > 0 ? '国报 · ' + alerts : t);
   const todos: { label: string; doId: string; warn?: boolean }[] = [];
+  if (g.story?.id === 'tutorial' && !g.story.ended && g.story.landmarks.length >= 3) {
+    const [city, gate, source] = g.story.landmarks;
+    const open = supplyRoute(g, g.player, city, source).length > 0;
+    if (selected < 0) todos.push({ label: `① 点${g.world.regions[city]?.name ?? '京畿'}查缺粮`, doId: `loc-${city}`, warn: true });
+    else if (!open) todos.push({ label: `② 借道或夺${g.world.regions[gate]?.name ?? '石门关'}`, doId: `loc-${gate}`, warn: true });
+    else todos.push({ label: '③ 推进待粮抵京', doId: 'next-turn' });
+  }
   const topThreat = analyzeThreatLinks(g, g.player)[0];
   if (topThreat) {
     const tName = g.world.regions[topThreat.target]?.name ?? '边关';
@@ -1449,7 +1477,7 @@ function renderPanel() {
       : '';
     shell(
       '季度国报',
-      `${decisionCard(g)}${envoys(g)}${majorHtml}${edictsHtml}${mandatesHtml}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${chronicleHtml}${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
+      `<div class="tabs mobile-subtabs">${button('季度国报', 'tab-国报', 'on')}${button('推演任务', 'tab-任务')}</div>${decisionCard(g)}${envoys(g)}${majorHtml}${edictsHtml}${mandatesHtml}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${chronicleHtml}${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
       '第 ' + g.turn + ' 季',
     );
     return;
@@ -1491,7 +1519,7 @@ function renderPanel() {
 
     shell(
       modeLabel,
-      `${decisionCard(g)}${ambitionOfferHtml}${subMeta}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${o.current} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map(landmark).join('')}</div></div>`).join('')}${streakNote}`,
+      `<div class="tabs mobile-subtabs">${button('季度国报', 'tab-国报')}${button('推演任务', 'tab-任务', 'on')}</div>${decisionCard(g)}${ambitionOfferHtml}${subMeta}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${o.current} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map(landmark).join('')}</div></div>`).join('')}${streakNote}`,
       '推演目标',
     );
     return;
@@ -1516,7 +1544,7 @@ function renderPanel() {
   if (!sets.includes(savedTab)) savedTab = sets[0];
   shell(
     tab,
-    `<div class="tabs">${sets.map((s) => button(s, 'section-' + s, s === savedTab ? 'on' : '')).join('')}</div>${tab === '外交' ? envoys(g) : ''}<div id="government"></div>`,
+    `${tab === '政务' || tab === '学府' ? `<div class="tabs mobile-subtabs">${button('朝廷政务', 'tab-政务', tab === '政务' ? 'on' : '')}${button('学府人才', 'tab-学府', tab === '学府' ? 'on' : '')}</div>` : ''}<div class="tabs">${sets.map((s) => button(s, 'section-' + s, s === savedTab ? 'on' : '')).join('')}</div>${tab === '外交' ? envoys(g) : ''}<div id="government"></div>`,
     '国家事务',
   );
   renderGovernment(
@@ -1693,7 +1721,7 @@ function next() {
               : '推演凯旋';
     const debrief = game.story?.id === 'tutorial' ? tutorialDebrief(game) : null;
     const debriefHtml = debrief
-      ? `<div class="card edict-card"><b>${esc(debrief.routeLabel)}</b><p>${esc(debrief.detail)}</p><p class="hint">${esc(debrief.altHint)}</p></div>`
+      ? `<div class="card edict-card"><b>${esc(debrief.routeLabel)}</b><p>${esc(debrief.detail)}</p><table class="debrief-table"><thead><tr><th>维度</th><th>本局实绩</th><th>另一路线对照</th></tr></thead><tbody>${debrief.rows.map((row) => `<tr><td>${esc(row.metric)}</td><td>${esc(row.actual)}</td><td>${esc(row.alt)}</td></tr>`).join('')}</tbody></table><p class="hint">${esc(debrief.altHint)}</p></div>`
       : '';
     const turnsLog = !debrief ? extractKeyTurningPoints(game, 3) : [];
     const turningHtml = turnsLog.length
@@ -1867,7 +1895,7 @@ document.addEventListener('click', (e) => {
     };
     dialog(
       '舆图图例',
-      `<p class="hint">当前视图：<b>${esc(layerLabels[mapLayer])}</b> —— ${esc(viewTips[mapLayer])}</p><dl class="map-key"><dt>⚑　军团</dt><dd>深绿牌为本国（含可派兵力），诸国各用本色胶囊标出兵力。点选省区查明细。</dd><dt>⇢　城到城路线与合围</dt><dd>绿实线往己方城，红虚线往敌城，蓝点线示合法借道；两路以上各 ≥20% 同抵敌城享 <b>多路合围 +12%</b>，围守削城可拆至多 2 层关城。</dd><dt>⚠　细作与名城朱印</dt><dd>边城细作潜图将于次季示警；升至 6 阶授「太仓/通商/砥柱/书院」名城朱印。</dd><dt>!　粮荒</dt><dd>朱红叹号标出本季存粮与收成不足以支付消耗的省区。</dd><dt>◆　任务</dt><dd>金色菱形标出本章或本挑战关键地标。</dd></dl>`,
+      `<p class="hint">当前视图：<b>${esc(layerLabels[mapLayer])}</b> —— ${esc(viewTips[mapLayer])}</p><div class="actions">${button('恢复全图视图', 'fit')}</div><dl class="map-key"><dt>⚑　军团</dt><dd>深绿牌为本国（含可派兵力），诸国各用本色胶囊标出兵力。点选省区查明细。</dd><dt>⇢　城到城路线与合围</dt><dd>绿实线往己方城，红虚线往敌城，蓝点线示合法借道；两路以上各 ≥20% 同抵敌城享 <b>多路合围 +12%</b>，围守削城可拆至多 2 层关城。</dd><dt>⚠　细作与名城朱印</dt><dd>边城细作潜图将于次季示警；升至 6 阶授「太仓/通商/砥柱/书院」名城朱印。</dd><dt>!　粮荒</dt><dd>朱红叹号标出本季存粮与收成不足以支付消耗的省区。</dd><dt>◆　任务</dt><dd>金色菱形标出本章或本挑战关键地标。</dd></dl>`,
       '舆图',
     );
     return;
@@ -2604,9 +2632,9 @@ document.addEventListener('click', (e) => {
     locate(+id.slice(4));
     return;
   }
-  if (id === 'go-local' || id === 'go-diplomacy') {
+  if (id === 'go-local' || id === 'go-diplomacy' || id === 'go-trade') {
     tab = id === 'go-local' ? '政务' : '外交';
-    savedTab = id === 'go-local' ? '工程' : '条约';
+    savedTab = id === 'go-local' ? '工程' : id === 'go-trade' ? '贸易' : '条约';
     refresh();
     return;
   }

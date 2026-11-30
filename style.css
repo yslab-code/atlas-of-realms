@@ -1158,7 +1158,38 @@ html[data-ui-scale="large"] {
 .chart-canvas {
   background: #f6f0de;
 }
+.mobile-subtabs {
+  display: none;
+}
+.debrief-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: .35rem 0;
+  font-size: .78rem;
+}
+.debrief-table th,
+.debrief-table td {
+  border-top: 1px solid #d7ceb6;
+  padding: .24rem .3rem;
+  text-align: left;
+  vertical-align: top;
+}
+.debrief-table th {
+  color: #534d30;
+  font-weight: 700;
+}
 @media (max-width: 900px) {
+  .mobile-subtabs {
+    display: flex;
+    margin-bottom: .35rem;
+  }
+  .tools [data-do="tab-任务"],
+  .tools [data-do="tab-学府"] {
+    display: none;
+  }
+  .top [data-do="undo"]:disabled {
+    display: none;
+  }
   .top {
     gap: .35rem;
     padding: .25rem max(.55rem, env(safe-area-inset-right)) .25rem max(.55rem, env(safe-area-inset-left));
@@ -1169,6 +1200,7 @@ html[data-ui-scale="large"] {
   .top .stores span {
     font-size: .78rem;
   }
+  .mapbar [data-do="fit"],
   .mapbar [data-do="zoom-in"],
   .mapbar [data-do="zoom-out"] {
     display: none;

@@ -193,7 +193,14 @@ function reliefSource(g:Game,s:Story,preferred:number){
   return {kind:'treasury' as const,id:cap,owner,amount:Math.min(18,Math.floor(g.nations[owner].grain-20))};
  return {kind:'none' as const,id:preferred,owner,amount:Math.floor(provAvail(preferred))};
 }
-export function tutorialDebrief(g:Game):{routeLabel:string;detail:string;altHint:string}|null{
+export interface TutorialDebrief {
+  routeLabel: string;
+  detail: string;
+  altHint: string;
+  rows: { metric: string; actual: string; alt: string }[];
+}
+
+export function tutorialDebrief(g:Game):TutorialDebrief|null{
  const s=g.story;
  if(!s||s.id!=='tutorial')return null;
  const [city,pass]=s.landmarks,n=g.nations[g.player],other=s.partner;
@@ -205,7 +212,12 @@ export function tutorialDebrief(g:Game):{routeLabel:string;detail:string;altHint
  const altHint=captured
   ?'另一种做法：在「外交」与石梁签「通行」或「通商」约，一兵不损即可借道送粮。'
   :'另一种做法：选中京畿军团直接点击石门关，试着强攻夺关并控制粮道咽喉。';
- return {routeLabel,detail,altHint};
+ const rows=[
+  {metric:'动用兵力 / 损耗',actual:captured?`强攻夺关，余 ${troops} 兵`:`零损借道，保留 ${troops} 兵`,alt:captured?'一兵不损即可通粮':'硬攻石门关损兵约 20–40 人'},
+  {metric:'国库与京畿存粮',actual:`${n.gold} 金 / 存粮 ${g.provinces[city]?.food??0}`,alt:captured?'省下军饷行军粮耗':'多得一座关隘防区及仓储'},
+  {metric:'石梁外交关系',actual:`关系 ${rel}`,alt:captured?'可签通行/通商并维持友善交情':'关系大幅下降并进入交战状态'},
+ ];
+ return {routeLabel,detail,altHint,rows};
 }
 export function storyObjectives(g:Game):Objective[]{
  const s=g.story;if(!s)return [];
