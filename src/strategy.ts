@@ -419,6 +419,72 @@ export function planDiplomacy(g: Game, id: number) {
     }
   }
 
+  // 4.5 Hard/Expert proactive coercion & covert operations (ultimatum, sowDiscord, subvert)
+  if ((diff === 'hard' || diff === 'expert') && g.turn >= 8 && !(g.operations ?? []).some((o) => o.actor === id)) {
+    const myTroops = obs.nationTroops[id];
+    if ((profile === '扩张' || diff === 'expert') && n.gold >= 40 && (g.turn + id) % 5 === 0) {
+      const bullyTarget = scored.find(
+        (s) =>
+          s.rel < 32 &&
+          !hasPact(g, id, s.other, ['alliance', 'marriage', 'peace', 'truce', 'vassal']) &&
+          myTroops >= Math.max(100, Math.ceil(obs.nationTroops[s.other] * 2.1)) &&
+          (n.ultimatumCooldowns?.[s.other] ?? 0) <= g.turn,
+      );
+      if (bullyTarget) {
+        const capTarget = seat(g, bullyTarget.other);
+        const borderProvince = land
+          .flatMap((rid) => g.world.regions[rid].neighbors)
+          .find(
+            (nid) =>
+              g.world.regions[nid].owner === bullyTarget.other &&
+              nid !== capTarget &&
+              nid !== g.world.countries[bullyTarget.other].capital,
+          );
+        if (
+          borderProvince !== undefined &&
+          order(g, { type: 'ultimatum', partner: bullyTarget.other, demand: 'region', region: borderProvince }, id).ok
+        ) {
+          return;
+        }
+      }
+    }
+    const idleEnvoy = n.talents.find((t) => t.role === 'idle');
+    if (idleEnvoy && (g.turn + id) % 4 === 1) {
+      if ((diff === 'expert' || style === '务实') && n.gold >= 180) {
+        const enemyBorder = land
+          .flatMap((rid) => g.world.regions[rid].neighbors)
+          .find((nid) => {
+            const owner = g.world.regions[nid].owner;
+            if (owner === id || owner < 0) return false;
+            if (nid === seat(g, owner) || nid === g.world.countries[owner].capital) return false;
+            if (hasPact(g, id, owner, ['alliance', 'marriage', 'vassal'])) return false;
+            if ((g.provinces[nid].subvertCooldown ?? 0) > g.turn) return false;
+            return n.relations[owner] < 38 && g.provinces[nid].morale < 52;
+          });
+        if (enemyBorder !== undefined && order(g, { type: 'subvert', region: enemyBorder, talent: idleEnvoy.id }, id).ok) {
+          return;
+        }
+      }
+      if (n.gold >= 140) {
+        const strongFoe = scored.find((s) => s.rel < 35 && obs.nationTroops[s.other] >= myTroops * 0.7);
+        const strongAlly = strongFoe
+          ? scored.find(
+              (s) =>
+                s.other !== strongFoe.other &&
+                hasPact(g, strongFoe.other, s.other, ['alliance', 'trade']),
+            )
+          : undefined;
+        if (
+          strongFoe &&
+          strongAlly &&
+          order(g, { type: 'sowDiscord', partner: strongFoe.other, third: strongAlly.other, talent: idleEnvoy.id }, id).ok
+        ) {
+          return;
+        }
+      }
+    }
+  }
+
   // 5. Execute actual trade orders when grain or goods are needed
   if ((g.turn + id) % 4 === 0 && n.gold >= 70) {
     const tradePartner = scored.find((s) => hasPact(g, id, s.other, ['trade', 'alliance']));

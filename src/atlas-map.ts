@@ -31,6 +31,13 @@ export interface DraftOverlay {
   previewRoute?: number[];
 }
 
+export interface MapCue {
+  kind: 'battle' | 'capture' | 'disaster' | 'upgrade' | 'diplomacy';
+  region: number;
+  from?: number;
+  label: string;
+}
+
 const paints = [
   '#b9bb8a',
   '#ceaa81',
@@ -208,6 +215,18 @@ export class AtlasMap {
   private hungry: number[] = [];
   private owners = '';
   private edges: Edge[] = [];
+  private cues: (MapCue & { started: number; duration: number })[] = [];
+
+  triggerCues(list: MapCue[]) {
+    if (!list.length) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.cues = list.slice(0, 12).map((c, i) => ({
+      ...c,
+      started: now + i * 90,
+      duration: 2400,
+    }));
+    this.invalidate();
+  }
 
   constructor(
     private el: HTMLCanvasElement,
@@ -1070,10 +1089,27 @@ export class AtlasMap {
       for (const r of world.regions) {
         const p = g.provinces[r.id];
         const tier = p?.cityTier ?? 0;
-        if (tier < 4) continue;
         const xx = sx(r),
           yy = sy(r);
         if (!visible(xx, yy)) continue;
+        if ((p?.siegeDamage ?? 0) > 0) {
+          c.save();
+          c.strokeStyle = '#9c3024';
+          c.lineWidth = 1.6;
+          c.setLineDash([3, 2]);
+          c.beginPath();
+          c.arc(xx, yy, 8.5 + (p.siegeDamage ?? 0) * 1.5, 0, Math.PI * 2);
+          c.stroke();
+          c.restore();
+        }
+        if (tier >= 3 && this.scale >= 1.75 && !capitals.has(r.id)) {
+          const half = tier >= 5 ? 6.5 : 5;
+          c.strokeStyle = tier >= 5 ? '#b37e24' : '#6c5a3e';
+          c.lineWidth = tier >= 5 ? 1.4 : 1;
+          c.strokeRect(xx - half, yy - half, half * 2, half * 2);
+          if (tier >= 5) c.strokeRect(xx - half - 2, yy - half - 2, half * 2 + 4, half * 2 + 4);
+        }
+        if (tier < 4) continue;
         if (tier >= 6 && p.citySeal) {
           c.fillStyle = '#9b3328';
           c.fillRect(xx - 15, yy - 6, 11, 11);
@@ -1185,6 +1221,80 @@ export class AtlasMap {
       if (showCityLabel) {
         drawTextLabel(r.name, xx, yy + 15, isFocus ? 12 : 11, isFocus, !isFocus);
       }
+    }
+
+    if (this.cues.length) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const alive: typeof this.cues = [];
+      for (const cue of this.cues) {
+        const elapsed = now - cue.started;
+        if (elapsed >= cue.duration) continue;
+        alive.push(cue);
+        if (elapsed < 0) continue;
+        const t = Math.max(0, Math.min(1, elapsed / cue.duration));
+        const alpha = t < 0.15 ? t / 0.15 : 1 - Math.pow((t - 0.15) / 0.85, 1.4);
+        const target = world.regions[cue.region];
+        if (!target) continue;
+        const tx = sx(target),
+          ty = sy(target);
+        const palette: Record<MapCue['kind'], { stroke: string; bg: string; text: string }> = {
+          battle: { stroke: '#a83324', bg: '#7d2219', text: '#fff5e4' },
+          capture: { stroke: '#d07d1f', bg: '#8a4c14', text: '#fff7e6' },
+          disaster: { stroke: '#4d7785', bg: '#284a54', text: '#eef8fa' },
+          upgrade: { stroke: '#b98b2c', bg: '#6e5214', text: '#fff7dc' },
+          diplomacy: { stroke: '#3a6f59', bg: '#1e4636', text: '#eff8f2' },
+        };
+        const pal = palette[cue.kind];
+        c.save();
+        c.globalAlpha = Math.max(0, Math.min(1, alpha));
+        if (cue.from !== undefined && world.regions[cue.from]) {
+          const src = world.regions[cue.from];
+          const fx = sx(src),
+            fy = sy(src);
+          const mx = (fx + tx) / 2,
+            my = (fy + ty) / 2 - Math.min(36, Math.hypot(tx - fx, ty - fy) * 0.25);
+          c.strokeStyle = pal.stroke;
+          c.lineWidth = 2.2;
+          c.setLineDash([6, 4]);
+          c.lineDashOffset = -elapsed * 0.04;
+          c.beginPath();
+          c.moveTo(fx, fy);
+          c.quadraticCurveTo(mx, my, tx, ty);
+          c.stroke();
+          c.setLineDash([]);
+        }
+        const radius = 8 + t * 28;
+        c.strokeStyle = pal.stroke;
+        c.lineWidth = 2.2 * (1 - t * 0.6);
+        c.beginPath();
+        c.arc(tx, ty, radius, 0, Math.PI * 2);
+        c.stroke();
+        if (cue.kind === 'disaster' || cue.kind === 'capture') {
+          c.beginPath();
+          c.arc(tx, ty, Math.max(4, radius * 0.58), 0, Math.PI * 2);
+          c.stroke();
+        }
+        if (cue.label) {
+          c.font = '700 11px "Source Sans 3", "Noto Sans CJK SC", sans-serif';
+          const tw = c.measureText(cue.label).width + 14;
+          const ly = ty - 16 - t * 20;
+          c.fillStyle = pal.bg;
+          c.strokeStyle = '#f4e6c3';
+          c.lineWidth = 1;
+          c.beginPath();
+          c.roundRect?.(tx - tw / 2, ly - 10, tw, 19, 9);
+          if (!c.roundRect) c.rect(tx - tw / 2, ly - 10, tw, 19);
+          c.fill();
+          c.stroke();
+          c.fillStyle = pal.text;
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText(cue.label, tx, ly);
+        }
+        c.restore();
+      }
+      this.cues = alive;
+      if (this.cues.length) this.invalidate();
     }
 
     const px = w - 39,

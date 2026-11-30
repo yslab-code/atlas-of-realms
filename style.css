@@ -1016,3 +1016,139 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
 .edict-card {
   border-left: 3px solid #9e6b2b;
 }
+html[data-ui-scale="compact"] {
+  font-size: 13.5px;
+}
+html[data-ui-scale="large"] {
+  font-size: 17px;
+}
+#hud > .todo-strip,
+#hud > .season-brief,
+#hud > .guide-card {
+  pointer-events: auto;
+}
+.todo-strip {
+  position: absolute;
+  top: 58px;
+  right: max(14px, env(safe-area-inset-right));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: .25rem;
+  max-width: 44%;
+}
+.todo-chip {
+  min-height: 28px !important;
+  padding: .18rem .5rem !important;
+  font-size: .76rem;
+  background: #fdf6dfef;
+  border: 1px solid #bca672;
+  border-radius: 999px;
+  box-shadow: 0 1px 4px #22352f24;
+}
+.todo-chip.warn {
+  background: #fae4deef;
+  border-color: #b84a39;
+  color: #7b2217;
+  font-weight: 600;
+}
+.season-brief {
+  position: absolute;
+  top: 100px;
+  right: max(14px, env(safe-area-inset-right));
+  width: min(295px, 46vw);
+  background: #f8f2e0f5;
+  border: 1px solid #b5a77c;
+  border-left: 3px solid var(--gold);
+  border-radius: 6px;
+  padding: .42rem .58rem;
+  box-shadow: 0 4px 14px #1d352d2e;
+  display: flex;
+  flex-direction: column;
+  gap: .3rem;
+}
+.brief-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: .84rem;
+}
+.brief-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35rem;
+  font-size: .78rem;
+  border-top: 1px solid #dfd7c0;
+  padding-top: .25rem;
+}
+.brief-item button {
+  min-height: 24px !important;
+  padding: .1rem .4rem !important;
+  font-size: .74rem;
+}
+.ev-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: #fff6e6;
+  font-size: .72rem;
+  font-weight: 700;
+  margin-right: .22rem;
+  flex-shrink: 0;
+}
+.guide-card {
+  position: absolute;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  max-width: min(370px, 58vw);
+  background: #f6efddf5;
+  border: 1px solid #b5a77c;
+  border-left: 4px solid #26534a;
+  border-radius: 6px;
+  padding: .48rem .65rem;
+  box-shadow: 0 4px 14px #1d352d30;
+  display: flex;
+  flex-direction: column;
+  gap: .28rem;
+}
+.guide-card button {
+  align-self: flex-end;
+  min-height: 28px !important;
+  padding: .18rem .6rem !important;
+  font-size: .78rem;
+}
+.quick-builds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  margin-bottom: .35rem;
+}
+.quick-builds button {
+  min-height: 30px;
+  padding: .2rem .48rem;
+  font-size: .78rem;
+}
+.chart-canvas {
+  background: #f6f0de;
+}
+@media (max-width: 900px) {
+  .todo-strip {
+    top: 102px;
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    max-width: none;
+    justify-content: flex-start;
+  }
+  .season-brief {
+    top: 136px;
+    right: max(8px, env(safe-area-inset-right));
+    width: min(275px, 68vw);
+  }
+  .guide-card {
+    max-width: min(320px, 86vw);
+  }
+}

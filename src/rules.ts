@@ -35,6 +35,8 @@ export interface NationalEdict {
   popGrowthPct?:number;combatPct?:number;researchBonus?:number;
   recruitDiscountPct?:number;
 }
+export type AutoGovernMode = 'balanced'|'agri'|'economy'|'defense';
+export interface AutoGovernConfig {enabled:boolean;mode:AutoGovernMode;reserveGold:number;reserveGoods:number}
 export interface Nation {
   gold:number;grain:number;goods:number;research:number;tax:number;areaTaxes?:Record<number,number>;
   budgets:{army:number;education:number;water:number};tech:number[];studying:number|null;
@@ -48,6 +50,7 @@ export interface Nation {
   techInspire?:number[];
   studyingTalent?:{talentId:number;progress:number}|null;
   edicts?:NationalEdict[];
+  autoGovern?:AutoGovernConfig;
 }
 export interface CityDeeds {
   stableHistory:number[];
@@ -108,10 +111,11 @@ export interface ChronicleEntry {
 }
 export interface SeasonEvent {
   kind:'battle'|'capture'|'move'|'diplomacy'|'governance';
-  major:boolean;title:string;summary:string;region?:number;factors?:string[];
+  major:boolean;title:string;summary:string;region?:number;from?:number;delta?:string;factors?:string[];
 }
 export interface HistorySnapshot {
   year:number;turn:number;owners:number[];headline:string;
+  stats?:{land:number;pop:number;gold:number;grain:number;troops:number;topLand:number;topTroops:number};
 }
 export interface Treaty {a:number;b:number;kind:Pact;remaining:number;against?:number;lord?:number;dissolving?:boolean}
 export interface Trade {buyer:number;seller:number;resource:'grain'|'goods';amount:number;remaining:number;route:number[];via:number[];blocked:number|null;maxPrice?:number}
@@ -151,6 +155,7 @@ export type Action =
   | {type:'areaTax';macro:number;tax:number}
   | {type:'setPolicy';category:'military'|'recruit'|'trade'|'frontier';value:string}
   | {type:'setProvinceStance';regions:number[];stance:ProvinceStance}
+  | {type:'setAutoGovern';enabled:boolean;mode?:AutoGovernMode;reserveGold?:number;reserveGoods?:number}
   | {type:'move';army:number;target:number} | {type:'defend';army:number} | {type:'merge';army:number}
   | {type:'siege';army:number;target:number}
   | {type:'demobilize';army:number;amount:number}
@@ -332,6 +337,7 @@ export function isGame(x:unknown):x is Game {
  &&(n.leader===undefined||(typeof n.leader==='object'&&n.leader!==null&&typeof n.leader.name==='string'))
  &&(n.giftCooldowns===undefined||(n.giftCooldowns!==null&&typeof n.giftCooldowns==='object'&&!Array.isArray(n.giftCooldowns)&&Object.entries(n.giftCooldowns).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,Number.MAX_SAFE_INTEGER))))
  &&(n.edicts===undefined||(Array.isArray(n.edicts)&&n.edicts.every(e=>e&&typeof e.id==='string'&&typeof e.label==='string'&&int(e.remaining,0,100))))
+ &&(n.autoGovern===undefined||(!!n.autoGovern&&typeof n.autoGovern.enabled==='boolean'&&['balanced','agri','economy','defense'].includes(n.autoGovern.mode)&&int(n.autoGovern.reserveGold,0,999999)&&int(n.autoGovern.reserveGoods,0,999999)))
  &&(n.areaTaxes===undefined||n.areaTaxes!==null&&typeof n.areaTaxes==='object'&&!Array.isArray(n.areaTaxes)&&Object.entries(n.areaTaxes).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,3))))
  &&g.provinces.every(p=>p&&Number.isFinite(p.population)&&Number.isFinite(p.food)&&!!p.buildings)
  &&g.world.regions.every((r,i)=>r&&r.id===i&&int(r.owner,0,g.nations.length-1)&&Array.isArray(r.neighbors)&&r.neighbors.every(v=>int(v,0,g.provinces.length-1)));
@@ -1267,6 +1273,15 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   if(n.budgets.education===0&&!g.world.regions.some(r=>r.owner===actor&&g.provinces[r.id].buildings.school))return no('进修需教育预算或本国学校');
   if(apply){n.gold-=25;n.studyingTalent={talentId:t.id,progress:0};}
   return ok(`准 ${t.name} 赴学舍进修（耗 25 金，满 4 点进度后才能 +1）`);}
+ case 'setAutoGovern':{
+  const mode:AutoGovernMode=a.mode??n.autoGovern?.mode??'balanced';
+  if(!['balanced','agri','economy','defense'].includes(mode))return no('无效的托管方针');
+  const reserveGold=Math.max(0,Math.min(999999,Math.round(a.reserveGold??n.autoGovern?.reserveGold??80)));
+  const reserveGoods=Math.max(0,Math.min(999999,Math.round(a.reserveGoods??n.autoGovern?.reserveGoods??25)));
+  const nextCfg:AutoGovernConfig={enabled:Boolean(a.enabled),mode,reserveGold,reserveGoods};
+  if(apply)n.autoGovern=nextCfg;
+  const modeLabel:Record<AutoGovernMode,string>={balanced:'均衡兼顾',agri:'重农备荒',economy:'商贸兴建',defense:'固边强防'};
+  return ok(nextCfg.enabled?`已启用省政总督托管（${modeLabel[mode]}，保留底线 ${reserveGold} 金 / ${reserveGoods} 物资）`:'已关闭省政总督托管');}
  case 'modifier':if(actor!==g.player||typeof a.enabled!=='boolean')return no('修改器仅对玩家开放');if(apply){g.modifier=a.enabled;if(a.enabled)g.modified=true;}return ok(a.enabled?'资源修改器已开启':'资源修改器已关闭');
  case 'edit':if(actor!==g.player||!g.modifier||!resources.includes(a.resource)||!int(a.value,0,999999999))return no('请开启修改器并输入范围内的非负整数');
   {const old=n[a.resource];if(apply)n[a.resource]=a.value;return ok(old+' → '+a.value);}
@@ -1328,28 +1343,165 @@ function aiFiscalTune(g:Game,id:number,land:number[]){
 }
 function aiChooseBuilding(g:Game,id:number,land:number[]):{region:number;building:Building}|null{
  const n=g.nations[id];
+ const canTier=(rid:number,b:Building)=>{
+  const p=g.provinces[rid],cur=p.buildings[b]??0;
+  return cur<3&&(p.cityTier??0)>=buildingMinTier(b,cur+1);
+ };
  const floodTarget=g.forecast.find(f=>f.kind==='洪水'&&g.world.regions[f.region].owner===id&&!(g.provinces[f.region].buildings.levee));
  if(floodTarget&&n.tech[1]>=2&&n.gold>=45&&n.goods>=18)return {region:floodTarget.region,building:'levee'};
+ const warnEmbassy=land.find(v=>g.provinces[v].buildingLog?.subvertWarned&&canTier(v,'embassy'));
+ if(warnEmbassy!==undefined&&n.gold>=40&&n.goods>=20)return {region:warnEmbassy,building:'embassy'};
  const border=land.find(v=>(g.provinces[v].buildings.fort??0)<2&&g.world.regions[v].neighbors.some(u=>g.world.regions[u].owner!==id&&(atWar(g,id,g.world.regions[u].owner)||n.relations[g.world.regions[u].owner]<35)));
  if(border!==undefined&&n.gold>=35&&n.goods>=45)return {region:border,building:'fort'};
  const depot=land.find(v=>(g.provinces[v].buildings.post??0)<2&&g.world.regions[v].neighbors.some(u=>g.world.regions[u].owner===id&&g.provinces[u].food<15));
  if(depot!==undefined&&n.gold>=30&&n.goods>=35)return {region:depot,building:'post'};
- const rId=land[(g.turn+id)%land.length],p=g.provinces[rId];
+ const rId=land[(g.turn+id)%land.length],p=g.provinces[rId],capital=seat(g,id);
  const schools=land.reduce((s,v)=>s+g.provinces[v].buildings.school,0);
  const candidates:Building[]=[];
- if(p.food<20&&p.buildings.warehouse<3)candidates.push('warehouse');
- if(schools<4&&p.buildings.school<3)candidates.push('school');
- if(p.buildings.market<3)candidates.push('market');
+ if(p.food<20&&canTier(rId,'warehouse'))candidates.push('warehouse');
+ if((n.grain<land.length*32||p.population>=850)&&canTier(rId,'farm'))candidates.push('farm');
+ if(schools<4&&canTier(rId,'school'))candidates.push('school');
+ if(canTier(rId,'market'))candidates.push('market');
+ if((rId===capital||border===rId)&&canTier(rId,'barracks'))candidates.push('barracks');
+ if(border===rId&&canTier(rId,'embassy'))candidates.push('embassy');
  if((p.buildings.post??0)<2&&n.goods>=35)candidates.push('post');
  if((p.buildings.fort??0)<2&&n.goods>=45)candidates.push('fort');
- if(n.tech[1]>=2&&g.world.regions[rId].river&&p.buildings.levee<3)candidates.push('levee');
- const building=candidates[(id+Math.floor(g.turn/8))%Math.max(1,candidates.length)]??'market';
+ if(n.tech[1]>=2&&g.world.regions[rId].river&&canTier(rId,'levee'))candidates.push('levee');
+ const building=candidates[(id+Math.floor(g.turn/6))%Math.max(1,candidates.length)]??'market';
  return {region:rId,building};
+}
+function aiGovernanceUpgrade(g:Game,id:number,land:number[]){
+ if(!land.length||(g.world.options.scenario==='tutorial'&&!g.story?.ended))return;
+ const diff=effectiveDifficulty(g,id);
+ if(diff==='easy')return;
+ const n=g.nations[id],profile=personality(g,id),atWarNow=(g.wars??[]).some(w=>w.a===id||w.b===id);
+ const warned=land.find(v=>g.provinces[v].buildingLog?.subvertWarned);
+ if(warned!==undefined&&n.gold>=30)order(g,{type:'counterSubvert',region:warned},id);
+ // 1. Dynamic national policies evaluated every 4 seasons
+ if((g.turn+id)%4===0){
+  const milWant=atWarNow&&n.grain>land.length*18?'conscription':(!atWarNow&&n.grain<land.length*22?'rotation':'standard');
+  if((n.policies?.military??'standard')!==milWant)order(g,{type:'setPolicy',category:'military',value:milWant},id);
+  const trWant=n.grain<land.length*20?'grain_floor':(profile==='商贸'||(n.gold<95&&n.grain>=land.length*28)?'mercantile':'open');
+  if((n.policies?.trade??'open')!==trWant)order(g,{type:'setPolicy',category:'trade',value:trWant},id);
+  const recWant=atWarNow||profile==='扩张'?'merit':(n.gold>=60?'exam':'recommend');
+  if((n.policies?.recruit??'recommend')!==recWant)order(g,{type:'setPolicy',category:'recruit',value:recWant},id);
+  const frWant=atWarNow&&n.armies.some(a=>a.troops>=20)?'tuntian':(land.length>=7&&profile==='守成'?'jimi':'direct');
+  if((n.policies?.frontier??'direct')!==frWant)order(g,{type:'setPolicy',category:'frontier',value:frWant},id);
+ }
+ // 2. Provincial production stances (up to 2 regions per 4 seasons)
+ if((g.turn+id)%4===1){
+  let switched=0;
+  for(const rid of land){
+   if(switched>=2)break;
+   const p=g.provinces[rid],r=g.world.regions[rid];
+   const borderHot=p.disaster||r.neighbors.some(v=>atWar(g,id,g.world.regions[v].owner));
+   if(borderHot){
+    if(p.stance!=='reserve'&&order(g,{type:'setProvinceStance',regions:[rid],stance:'reserve'},id).ok)switched++;
+   }else if((n.grain<land.length*26||r.terrain==='河谷')&&(p.cityTier??0)>=1&&(p.buildings.farm??0)>=1){
+    if(p.stance!=='agri'&&order(g,{type:'setProvinceStance',regions:[rid],stance:'agri'},id).ok)switched++;
+   }else if(n.goods<land.length*12&&(p.cityTier??0)>=2&&(p.buildings.market??0)>=1&&p.food>=28){
+    if(p.stance!=='workshop'&&order(g,{type:'setProvinceStance',regions:[rid],stance:'workshop'},id).ok)switched++;
+   }
+  }
+ }
+ // 3. City tier progression on capital & hubs
+ if((g.turn+id)%2===0){
+  const capital=seat(g,id);
+  const cands=[capital,...land.filter(v=>v!==capital&&(g.world.regions[v].hub||g.provinces[v].population>=750))].slice(0,3);
+  const sealPref:CitySeal=profile==='商贸'?'commerce':profile==='扩张'?'bastion':profile==='守成'?'granary':'academy';
+  for(const rid of cands){
+   const p=g.provinces[rid];
+   if(rid<0||p.cityUpgrade||(p.cityTier??0)>=6)continue;
+   const chk=checkCityUpgrade(g,id,rid);
+   if(!chk.ok)continue;
+   if(n.gold<chk.gold+budgetCost(g,id)*2||n.goods<chk.goods+6)continue;
+   const seal=chk.nextTier===6?(chk.eligibleSeals.includes(sealPref)?sealPref:chk.eligibleSeals[0]):undefined;
+   if(order(g,{type:'upgradeCity',region:rid,seal},id).ok)break;
+  }
+ }
+ // 4. Hard/Expert advanced decrees: tax remission, demobilization, rewards & study
+ if(diff==='hard'||diff==='expert'){
+  if((g.turn+id)%3===0){
+   const hurt=land.find(v=>g.provinces[v].disaster&&g.provinces[v].morale<46&&!(g.mandates??[]).some(m=>m.status==='active'&&m.kind==='tax_remission'&&m.regionId===v));
+   if(hurt!==undefined)order(g,{type:'taxRemission',region:hurt,seasons:2},id);
+  }
+  const want=desiredArmySize(g,id),curTroops=n.armies.reduce((s,a)=>s+a.troops,0);
+  if(!atWarNow&&curTroops>want*1.45&&n.grain<land.length*18){
+   const heavy=n.armies.find(a=>a.target===null&&a.troops>65);
+   if(heavy)order(g,{type:'demobilize',army:heavy.id,amount:25},id);
+  }
+  if((g.turn+id)%4===2&&n.gold>=95){
+   const lowTalent=n.talents.find(t=>t.role!=='idle'&&t.role!=='envoy'&&(t.rewardedUntil??0)<=g.turn);
+   if(lowTalent&&order(g,{type:'rewardTalent',talent:lowTalent.id},id).ok)return;
+   if(!n.schooling&&!n.studyingTalent){
+    const trainee=n.talents.find(t=>t.role!=='envoy'&&t.skill<5);
+    if(trainee)order(g,{type:'studyTalent',talent:trainee.id},id);
+   }
+  }
+ }
+}
+function runAutoGovern(g:Game,id:number,land:number[]){
+ const n=g.nations[id],cfg=n?.autoGovern;
+ if(!n||!cfg?.enabled||!land.length)return;
+ const goldOk=(cost:number)=>n.gold-cost>=cfg.reserveGold;
+ const goodsOk=(cost:number)=>n.goods-cost>=cfg.reserveGoods;
+ // 1. Emergency relief or flood levee within reserves
+ const needy=land.find(v=>g.provinces[v].food<10&&supplyRoute(g,id,seat(g,id),v).length>0);
+ if(needy!==undefined&&n.grain>=Math.max(45,land.length*10)){
+  const r=order(g,{type:'relief',regions:[needy]},id);
+  if(r.ok&&id===g.player)g.report.push(`省政托管：已紧急赈济${g.world.regions[needy].name}（消耗 30 粮）。`);
+ }
+ const flood=g.forecast.find(f=>f.kind==='洪水'&&g.world.regions[f.region].owner===id&&!g.provinces[f.region].buildings.levee);
+ if(flood&&n.tech[1]>=2&&goldOk(45)&&goodsOk(18)){
+  const r=order(g,{type:'build',region:flood.region,building:'levee'},id);
+  if(r.ok&&id===g.player)g.report.push(`省政托管：已为${g.world.regions[flood.region].name}抢筑堤防。`);
+ }
+ // 2. City tier upgrade or prioritized construction
+ const capital=seat(g,id);
+ const upgradeTargets=[capital,...land.filter(v=>v!==capital)].slice(0,6);
+ for(const rid of upgradeTargets){
+  const p=g.provinces[rid];
+  if(rid<0||p.cityUpgrade||(p.cityTier??0)>=5)continue; // Stop before 6 so player picks city seal intentionally
+  const chk=checkCityUpgrade(g,id,rid);
+  if(chk.ok&&goldOk(chk.gold)&&goodsOk(chk.goods)){
+   const r=order(g,{type:'upgradeCity',region:rid},id);
+   if(r.ok){
+    if(id===g.player)g.report.push(`省政托管：已批复${g.world.regions[rid].name}升阶营造为${chk.nextName}。`);
+    return;
+   }
+  }
+ }
+ const priorities:Record<AutoGovernMode,Building[]>={
+  balanced:['warehouse','farm','market','school','post','fort','barracks'],
+  agri:['farm','warehouse','levee','post','market'],
+  economy:['market','post','school','farm','warehouse'],
+  defense:['fort','barracks','embassy','warehouse','levee'],
+ };
+ const orderList=priorities[cfg.mode]??priorities.balanced;
+ const offset=(g.turn+id)%land.length;
+ for(let i=0;i<Math.min(land.length,12);i++){
+  const rid=land[(offset+i)%land.length],p=g.provinces[rid];
+  for(const b of orderList){
+   const cur=p.buildings[b]??0;
+   if(cur>=3)continue;
+   if(b==='levee'&&(n.tech[1]<2||(!g.world.regions[rid].river&&g.world.regions[rid].terrain!=='河谷')))continue;
+   if((p.cityTier??0)<buildingMinTier(b,cur+1))continue;
+   const cost=buildingCost(b);
+   if(!goldOk(cost.gold)||!goodsOk(cost.goods))continue;
+   if(b==='warehouse'&&p.food<40&&i%2===1)continue;
+   const r=order(g,{type:'build',region:rid,building:b},id);
+   if(r.ok){
+    if(id===g.player)g.report.push(`省政托管：在${g.world.regions[rid].name}兴建工程（余 ${n.gold} 金 / ${n.goods} 物资）。`);
+    return;
+   }
+  }
+ }
 }
 function ai(g:Game,id:number,land:number[]){
  const n=g.nations[id], capital=seat(g,id);
  if(capital<0)return;
  aiFiscalTune(g,id,land);
+ aiGovernanceUpgrade(g,id,land);
  const issue=(a:Action)=>order(g,a,id).ok;
  const poor=land.filter(v=>g.provinces[v].food<12);
  if(poor.length&&n.grain>=30)issue({type:'relief',regions:poor.slice(0,Math.floor(n.grain/30))});
@@ -1595,6 +1747,7 @@ function armies(g:Game,id:number){
   }
   const route=march(g,id,a,target),stores=armyStores(g,id,a.region),need=marchRation(n,a,stores.local);
   if(route.length<2||stores.stock<need){brief(g,id,'军团驻留：'+(route.length<2?'行军通路中断。':stores.local?'国都粮道中断，驻地缺粮。':'国库军粮不足。'));continue;}
+  const fromRegion=a.originRegion??a.region;
   const next=route[1],r=g.world.regions[next],prev=r.owner;
   if(next!==target&&prev!==id&&!hasPact(g,id,prev,['passage','alliance'])){
    a.target=null;delete a.against;a.defending=true;delete a.originRegion;delete a.dispatchedTurn;delete a.movedSteps;
@@ -1661,7 +1814,7 @@ function armies(g:Game,id:number){
    const msg=r.name+'之战：'+g.world.countries[id].name+(won?'取得控制，守军退却':'进攻受挫，退回原地')+'，攻方损失 '+losses+' 人，军粮消耗 '+need+'。';
    g.report.push(msg);
    const factors=[flankMult>1?'多路合围 +12%':'',fort?`${fort}级关城 +${fort*12}`:'',siegeDmg?`围城已削防(${siegeDmg}层)`:'',sealBastion?`边关柱石 +${sealBastion}`:'',terrain>1?`${r.terrain}地形 ×${terrain}`:'',stores.local?'断道取本地粮':''].filter(Boolean);
-   recordSeasonEvent(g,{kind:won?'capture':'battle',major:true,title:`${r.name}之战`,summary:msg,region:next,factors});
+   recordSeasonEvent(g,{kind:won?'capture':'battle',major:true,title:`${r.name}之战`,summary:msg,region:next,from:fromRegion,delta:won?(prev===g.player?'失守':'攻克'):'激战',factors});
   }
  }
 }
@@ -1877,6 +2030,7 @@ function economy(g:Game,id:number,ids:number[]){
      const rName=r.name,tierName=cityTierName(g,region);
      brief(g,id,`${rName}营造落成，晋升${tierName}${seal?`（授城印「${CITY_SEALS[seal].name}」）`:''}。`);
      addChronicle(g,'building',`${rName}晋升${tierName}`,`${rName}营建完竣，晋阶为${tierName}${seal?`，特授「${CITY_SEALS[seal].name}」城印立传`:''}。`,[region]);
+     recordSeasonEvent(g,{kind:'governance',major:true,title:`${rName}升为${tierName}`,summary:`${rName}营建完竣，晋升${tierName}${seal?`并获授「${CITY_SEALS[seal].name}」印`:''}。`,region,delta:tierName});
     }
    }
   }
@@ -2172,7 +2326,9 @@ function weather(g:Game){
   const duration=f.kind==='洪水'&&water>=4?1:2;
   p.disaster={kind:f.kind,remaining:duration};
   if(f.kind==='洪水')flooding.add(f.region);
-  brief(g,r.owner,r.name+(f.upstream!==undefined?'受到上游洪峰波及，发生':'发生')+f.kind+'，持续 '+duration+' 季。');
+  const disMsg=r.name+(f.upstream!==undefined?'受到上游洪峰波及，发生':'发生')+f.kind+'，持续 '+duration+' 季。';
+  brief(g,r.owner,disMsg);
+  if(r.owner===g.player)recordSeasonEvent(g,{kind:'governance',major:true,title:`${r.name}${f.kind}`,summary:disMsg,region:f.region,from:f.upstream,delta:f.kind});
  }
  g.forecast=[];
  for(const r of g.world.regions)if(g.provinces[r.id].disaster?.kind==='洪水'&&g.provinces[r.id].disaster!.remaining>=2)flooding.add(r.id);
@@ -2268,10 +2424,13 @@ export function recoverLegacyState(g:Game){
  evacuateStrandedArmies(g);
  if(!g.story&&!g.challengeId&&!g.victory&&seat(g,g.player)<0)retireState(g,g.player);
 }
-export function endTurn(g:Game){
+ export function endTurn(g:Game){
  g.report=[];g.seasonEvents=[];g.offers=g.offers.filter(o=>o.expires>=g.turn);recoverLegacyState(g);
  let lands=groupLand(g);weather(g);
- for(let id=0;id<g.nations.length;id++)if(id!==g.player){planDiplomacy(g,id);planFront(g,id);ai(g,id,lands[id]);}
+ for(let id=0;id<g.nations.length;id++){
+  if(id!==g.player){planDiplomacy(g,id);planFront(g,id);ai(g,id,lands[id]);}
+  else if(g.nations[id]?.autoGovern?.enabled){runAutoGovern(g,id,lands[id]);}
+ }
  let alliedGrain=0;
  const commerceBonusPaid=new Set<number>();
  for(const t of g.trades)alliedGrain+=settleTrade(g,t,commerceBonusPaid);
@@ -2300,7 +2459,22 @@ export function endTurn(g:Game){
   const list=(g.historySnapshots??=[]);
   if(list.length>=60)list.shift();
   const headline=g.chronicleLog?.slice(-1)[0]?.title??g.report[0]??'天下推演';
-  list.push({year:1+Math.floor((g.turn-1)/4),turn:g.turn,owners:g.world.regions.map(r=>r.owner),headline});
+  const landCounts=new Int32Array(g.nations.length);
+  for(const reg of g.world.regions)if(reg.owner>=0&&reg.owner<landCounts.length)landCounts[reg.owner]++;
+  let topLand=0,topTroops=0;
+  for(let nid=0;nid<g.nations.length;nid++){
+   if(landCounts[nid]>topLand)topLand=landCounts[nid];
+   const tr=g.nations[nid].armies.reduce((s,a)=>s+a.troops,0);
+   if(tr>topTroops)topTroops=tr;
+  }
+  const pn=g.nations[g.player];
+  const pLand=lands[g.player]??[];
+  const pop=pLand.reduce((s,rid)=>s+g.provinces[rid].population,0);
+  const troops=pn.armies.reduce((s,a)=>s+a.troops,0);
+  list.push({
+   year:1+Math.floor((g.turn-1)/4),turn:g.turn,owners:g.world.regions.map(r=>r.owner),headline,
+   stats:{land:pLand.length,pop,gold:pn.gold,grain:pn.grain,troops,topLand,topTroops},
+  });
  }
  for(const t of g.treaties)if(--t.remaining===0&&(t.a===g.player||t.b===g.player)){
   g.report.push(t.dissolving?`与${g.world.countries[t.a===g.player?t.b:t.a].name}协商解除的同盟已正式终止。`:treatyNames[t.kind]+'期满，可派使续约。');

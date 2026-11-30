@@ -150,6 +150,36 @@ export function renderGovernment(
   ];
   let html = '';
   if (section === '治理') {
+    const ag = n.autoGovern ?? { enabled: false, mode: 'balanced', reserveGold: 80, reserveGoods: 25 };
+    html += form(
+      '省政总督托管（每季自动建设）',
+      select(
+        '托管状态',
+        'enabled',
+        [
+          ['false', '关闭（全手动）'],
+          ['true', '开启（守底线自动营造/赈济）'],
+        ],
+        ag.enabled ? 'true' : 'false',
+      ) +
+        select(
+          '发展偏好',
+          'mode',
+          [
+            ['balanced', '均衡兼顾'],
+            ['agri', '重农备荒'],
+            ['economy', '商贸兴建'],
+            ['defense', '固边强防'],
+          ],
+          ag.mode,
+        ) +
+        '<div class="grid">' +
+        number('留存金币底线', 'reserveGold', ag.reserveGold, 0, 99999) +
+        number('留存物资底线', 'reserveGoods', ag.reserveGoods, 0, 99999) +
+        '</div><p class="hint">每季换季时自动执行紧缺赈济/防洪及 1 项达标工程或升阶（名城授印留待手选）。</p>',
+      'setAutoGovern',
+      '应用托管设置',
+    );
     html += form(
       '全国税率',
       select('税级', 'tax', levels, n.tax),
@@ -836,6 +866,14 @@ export function renderGovernment(
         };
       case 'relocateCapital':
         return { type: 'relocateCapital', region: num('region') };
+      case 'setAutoGovern':
+        return {
+          type: 'setAutoGovern',
+          enabled: s('enabled') === 'true',
+          mode: s('mode') as 'balanced' | 'agri' | 'economy' | 'defense',
+          reserveGold: Math.max(0, num('reserveGold')),
+          reserveGoods: Math.max(0, num('reserveGoods')),
+        };
       case 'build':
         return {
           type: 'build',
