@@ -34,12 +34,14 @@ async function find(pattern, textOnly = false) {
         continue;
       }
     }
-    // Some fresh AOSP images show a launcher ANR over the running game.
-    // Dismiss only that system launcher, so a game ANR still fails the test.
-    if (last.some(n => /Quickstep isn.t responding/i.test(n.text))) {
-      const closeLauncher = last.find(n => n['resource-id'] === 'android:id/aerr_close' || n.text === 'Close app');
-      if (closeLauncher) {
-        tapBounds(closeLauncher.bounds);
+    // Some fresh AOSP images show a launcher/System UI ANR over the running game.
+    // Dismiss only those system dialogs (never our own package), so a game ANR still fails the test.
+    if (last.some(n => /(Quickstep|System UI) isn.t responding/i.test(n.text) && n.package !== pkg)) {
+      const dismissSystem = last.find(n =>
+        n['resource-id'] === 'android:id/aerr_wait' || n.text === 'Wait' ||
+        n['resource-id'] === 'android:id/aerr_close' || n.text === 'Close app');
+      if (dismissSystem) {
+        tapBounds(dismissSystem.bounds);
         await sleep(500);
         continue;
       }
