@@ -12,6 +12,7 @@ export type Building = 'warehouse'|'school'|'market'|'levee'|'fort'|'post'|'farm
 export type CitySeal = 'granary'|'commerce'|'bastion'|'academy';
 export type ProvinceStance = 'normal'|'agri'|'workshop'|'reserve';
 export type Focus = 'civil'|'science'|'military';
+export type TalentStance = 'agri'|'frontier'|'commerce';
 export type Role = 'idle'|'governor'|'scholar'|'general'|'envoy'|'inspector';
 export type Pact = 'truce'|'passage'|'trade'|'alliance'|'peace'|'marriage'|'coalition'|'vassal';
 export type InitialRelation = 'alliance'|'trade'|'marriage'|'rival';
@@ -29,7 +30,10 @@ export interface AmbitionOffer {
   id:string;kind:AmbitionKind;title:string;desc:string;
   target:number;deadline:number;regions:number[];metaId?:number;rewardLabel:string;
 }
-export interface Talent {id:number;name:string;focus:Focus;skill:number;role:Role;target:number;retire:number;deeds?:string[];rewardedUntil?:number;loyalty?:number;ledger?:string[]}
+export interface PoliticalGrievance {
+  id:string;kind:'slighted_relief'|'revoked_retention';regionId:number;talentId?:number;turn:number;note:string;
+}
+export interface Talent {id:number;name:string;focus:Focus;skill:number;role:Role;target:number;retire:number;deeds?:string[];rewardedUntil?:number;loyalty?:number;ledger?:string[];stance?:TalentStance}
 export interface Army {
   id:number;region:number;troops:number;target:number|null;defending:boolean;against?:number;lockedUntil?:number;
   originRegion?:number;parentArmy?:number;dispatchedTurn?:number;movedSteps?:number;sieging?:number;
@@ -156,6 +160,8 @@ export interface Game {
   ambitionOffers?:AmbitionOffer[];
   completedAmbitions?:number;
   ambitionCooldown?:number;
+  pendingGrievances?:PoliticalGrievance[];
+  ambitionMilestones?:string[];
 }
 export interface Options {
   player:number;story?:StoryId;adapted?:boolean;victory?:Victory;disaster?:number;
@@ -266,7 +272,9 @@ function addTalent(n:Nation,focus:Focus,turn:number,seed:number,country:number) 
  const value=(hash^(hash>>>15))>>>0;
  const prefix=surnames[value%surnames.length]+givenFirst[(value>>>8)%givenFirst.length];
  const name=prefix+givenLast[(value>>>16)%givenLast.length];
- n.talents.push({id,name:n.talents.some(t=>t.name===name)?name+'·'+(id+1):name,focus,role:'idle',target:-1,skill:2+((value>>>24)%3),retire:turn+56+((value>>>21)%8)});
+ const stances:TalentStance[]=['agri','commerce','frontier'];
+ const stance=focus==='military'?'frontier':focus==='science'?'commerce':stances[(value>>>12)%3];
+ n.talents.push({id,name:n.talents.some(t=>t.name===name)?name+'·'+(id+1):name,focus,role:'idle',target:-1,skill:2+((value>>>24)%3),retire:turn+56+((value>>>21)%8),stance});
 }
 const defaultDeeds=(hist:number[]=[]):CityDeeds=>({
  stableHistory:hist,reliefSeasons:0,tradeSeasons:0,defenseSeasons:0,garrisonStreak:0,schoolSeasons:0
@@ -358,6 +366,8 @@ export function isGame(x:unknown):x is Game {
  if(g.operations!==undefined&&(!Array.isArray(g.operations)||!g.operations.every(o=>o&&typeof o.id==='string'&&int(o.actor,0,g.nations.length-1))))return false;
  if(g.historySnapshots!==undefined&&(!Array.isArray(g.historySnapshots)||!g.historySnapshots.every(h=>h&&int(h.turn,1,Number.MAX_SAFE_INTEGER)&&Array.isArray(h.owners))))return false;
  if(g.warBattles!==undefined&&(!Array.isArray(g.warBattles)||!g.warBattles.every(b=>b&&int(b.a,0,g.nations.length-1)&&int(b.b,0,g.nations.length-1))))return false;
+ if(g.pendingGrievances!==undefined&&(!Array.isArray(g.pendingGrievances)||!g.pendingGrievances.every(gr=>gr&&typeof gr.id==='string'&&int(gr.regionId,0,g.provinces.length-1)&&int(gr.turn,1,Number.MAX_SAFE_INTEGER))))return false;
+ if(g.ambitionMilestones!==undefined&&(!Array.isArray(g.ambitionMilestones)||!g.ambitionMilestones.every(m=>typeof m==='string')))return false;
  return g.nations.every(n=>n&&(n.reputation===undefined||int(n.reputation,0,100))&&resources.every(r=>Number.isFinite(n[r]))&&Array.isArray(n.armies)&&Array.isArray(n.tech)&&Array.isArray(n.talents)&&Array.isArray(n.relations)&&!!n.budgets
  &&(n.leader===undefined||(typeof n.leader==='object'&&n.leader!==null&&typeof n.leader.name==='string'))
  &&(n.giftCooldowns===undefined||(n.giftCooldowns!==null&&typeof n.giftCooldowns==='object'&&!Array.isArray(n.giftCooldowns)&&Object.entries(n.giftCooldowns).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,Number.MAX_SAFE_INTEGER))))
@@ -482,6 +492,13 @@ export function tradeRoute(g:Game,buyer:number,seller:number,via:number[]=[]){
  }return route;
 }
 const costOfStudy=(n:Nation,line:number)=>Math.max(12,20+15*n.tech[line]-(n.techInspire?.[line]?4:0));
+export const talentStanceNames:Record<TalentStance,string>={agri:'重农',frontier:'重边',commerce:'重商'};
+export function talentStance(t:Talent):TalentStance{
+ if(t.stance)return t.stance;
+ if(t.focus==='military')return 'frontier';
+ if(t.focus==='science')return 'commerce';
+ return (['agri','commerce','frontier'] as TalentStance[])[t.id%3];
+}
 export function talentLoyalty(t:Talent):number{
  return t.loyalty??65;
 }
@@ -1068,10 +1085,23 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
    if(apply){
     p.retainedTax=false;
     for(const m of g.mandates??[])if(m.status==='active'&&m.kind==='frontier_retention'&&m.regionId===a.region){m.status='revoked';m.summary='中央已收回留税授权，恢复全额统筹';}
-    addChronicle(g,'frontier',`${r.name}收回税权`,`收回${r.name}边臣留税权，恢复中央全额征调。`,[a.region]);
+    p.morale=limit(p.morale-4,0,100);
+    addChronicle(g,'frontier',`${r.name}收回税权`,`收回${r.name}边臣留税权，恢复中央全额征调（地方民心 -4）。`,[a.region]);
+    let localTid:number|undefined;
     for(const t of n.talents){
      const isLoc=(t.role==='governor'&&t.target===a.region)||(t.role==='general'&&n.armies.some(ar=>ar.id===t.target&&ar.region===a.region));
-     if(isLoc)adjustTalentLoyalty(t,-10,`第${g.turn}季：${r.name}留税权被收回 (-10)`);
+     if(isLoc){
+      if(localTid===undefined)localTid=t.id;
+      adjustTalentLoyalty(t,-10,`第${g.turn}季：${r.name}留税权被收回 (-10)`);
+     }
+    }
+    if(actor===g.player){
+     g.pendingGrievances=(g.pendingGrievances??[]).filter(gr=>!(gr.kind==='revoked_retention'&&gr.regionId===a.region));
+     g.pendingGrievances.push({
+      id:`rev-${a.region}-${g.turn}`,kind:'revoked_retention',regionId:a.region,
+      ...(localTid!==undefined?{talentId:localTid}:{}),turn:g.turn,
+      note:`第${g.turn}季强行收回${r.name}边臣留税，边防军民心存抵触`,
+     });
     }
    }
    return ok(`已收回${r.name}留税授权，恢复中央全额征税与调度`);
@@ -2460,67 +2490,128 @@ function victoryMeter(g:Game):Objective[]{
    {text:'覆盖三个大区',current:new Set(connected.map(r=>r.macro)).size,target:3,regions:[]}];
  }return [];
 }
+export function expansionFrictionSummary(g:Game,actor=g.player):{items:string[];heat:number}{
+ const items:string[]=[];
+ let heat=0;
+ const own=g.world.regions.filter(r=>r.owner===actor);
+ const unstable=own.filter(r=>{
+  const h=g.provinces[r.id]?.deeds?.stableHistory??[];
+  return h.length>=1&&h.slice(-2).some(v=>v===0);
+ });
+ if(unstable.length){
+  heat+=unstable.length;
+  items.push(`新附或受扰未稳：${unstable.slice(0,3).map(r=>r.name).join('、')}${unstable.length>3?` 等 ${unstable.length} 城`:''}`);
+ }
+ const retained=own.filter(r=>g.provinces[r.id]?.retainedTax);
+ if(retained.length){
+  heat+=retained.length;
+  items.push(`边臣留税分权：${retained.map(r=>r.name).join('、')}（上缴减半、调回或引抵触）`);
+ }
+ const cap=seat(g,actor);
+ if(cap>=0){
+  const longRoutes=own.filter(r=>{
+   if(r.id===cap)return false;
+   const rt=supplyRoute(g,actor,cap,r.id);
+   return rt.length>5||rt.length===0;
+  });
+  if(longRoutes.length){
+   heat+=longRoutes.length;
+   items.push(`远线/断路承压：${longRoutes.slice(0,3).map(r=>r.name).join('、')}（粮道过长或受阻）`);
+  }
+ }
+ const recCaps=(g.recentCaptures??[]).filter(c=>c.nation===actor&&c.turn>=g.turn-8).length;
+ if(recCaps>=2||own.length>=Math.ceil(g.world.regions.length*0.35)){
+  heat+=2;
+  items.push(`扩土威慑偏高：近 8 季夺城 ${recCaps} 座（占疆 ${(own.length/Math.max(1,g.world.regions.length)*100).toFixed(0)}%），易招邻邦合纵制衡`);
+ }
+ return {items,heat};
+}
+export function computeEndingRating(g:Game):{grade:'甲上'|'甲'|'乙'|'丙'|'丁';title:string;epitaph:string}{
+ const out=classifyOutcome(g);
+ const own=g.world.regions.filter(r=>r.owner===g.player).length;
+ const share=g.world.regions.length?own/g.world.regions.length:0;
+ const amb=g.completedAmbitions??0;
+ const rep=reputation(g.nations[g.player]??{gold:0,grain:0,goods:0,research:0,tax:1,budgets:{army:1,education:1,water:1},tech:[0,0,0,0],studying:null,talents:[],armies:[],schooling:null,nextTalent:0,nextArmy:0,relations:[],shortage:0});
+ if(out==='defeat')return {grade:'丁',title:'功败垂成',epitaph:`实控 ${own} 省，完成方略 ${amb} 项；惜乎局势骤变未能克竟全功。`};
+ if(out==='rank'){
+  const rnk=g.endingRank??2;
+  if(rnk<=2)return {grade:'乙',title:'群雄并立',epitaph:`两百季位列第 ${rnk}，实控 ${own} 省、信誉 ${rep}，达成阶段方略 ${amb} 项。`};
+  return {grade:'丙',title:'偏安一方',epitaph:`两百季位列第 ${rnk}，保全宗庙于战乱之中（达成方略 ${amb} 项）。`};
+ }
+ if(amb>=3||(share>=0.65&&rep>=65))return {grade:'甲上',title:'盛世一统',epitaph:`实成 ${amb} 项朝廷阶段方略，实控 ${(share*100).toFixed(0)}% 疆域且四方信誉 ${rep}，可谓有制之师。`};
+ if(amb>=1||rep>=55)return {grade:'甲',title:'定鼎中兴',epitaph:`历经战和考验完成 ${amb} 项阶段方略，信誉 ${rep}，克成大业。`};
+ return {grade:'乙',title:'克定大局',epitaph:`虽成终局目标（完成方略 ${amb} 项），然内政与邦交仍有可进之境。`};
+}
 export function generateAmbitionOffers(g:Game):AmbitionOffer[]{
  if(g.story||g.challengeId||g.playstyle!=='deep'||g.victory||seat(g,g.player)<0)return [];
  const own=g.world.regions.filter(r=>r.owner===g.player);
  if(!own.length)return [];
- const n=g.nations[g.player];
- const pool:AmbitionOffer[]=[];
+ const seen=new Set(g.ambitionMilestones??[]);
+ const recCaps=(g.recentCaptures??[]).filter(c=>c.nation===g.player&&c.turn>=g.turn-8).length;
+ const isHegemon=own.length>=Math.max(10,Math.ceil(g.world.regions.length*0.35))||recCaps>=3;
+ const hasHungryOrWinter=own.some(r=>g.provinces[r.id].food<18)||((g.turn-1)%4>=2);
  const activeWar=(g.wars??[]).find(w=>w.a===g.player||w.b===g.player);
+ const priorityPool:AmbitionOffer[]=[];
+ const fallbackPool:AmbitionOffer[]=[];
+ const pushOffer=(offer:AmbitionOffer,isMilestone:boolean)=>(isMilestone?priorityPool:fallbackPool).push(offer);
+
  if(activeWar){
   const foe=activeWar.a===g.player?activeWar.b:activeWar.a;
   const foeBorder=g.world.regions.find(r=>r.owner===foe&&r.neighbors.some(v=>g.world.regions[v].owner===g.player));
   if(foeBorder){
-   pool.push({
+   pushOffer({
     id:`amb-peace-${g.turn}`,kind:'peace_pact',
     title:`止戈息民（对${g.world.countries[foe].name}）`,
     desc:`8 季内与${g.world.countries[foe].name}议和休兵，或攻取其边城${foeBorder.name}。`,
     target:1,deadline:g.turn+8,regions:[foeBorder.id],metaId:foe,
     rewardLabel:'45金、信誉+6、4季「休兵息民」国诏',
-   });
+   },!seen.has('first_war'));
   }
  }
  const frontierNoFort=own.find(r=>(g.provinces[r.id].buildings.fort??0)<1&&r.neighbors.some(v=>g.world.regions[v].owner!==g.player))
   ??own.find(r=>r.neighbors.some(v=>g.world.regions[v].owner!==g.player));
  if(frontierNoFort){
-  pool.push({
+  pushOffer({
    id:`amb-fort-${g.turn}`,kind:'frontier_fort',
-   title:`固关筑垒（${frontierNoFort.name}）`,
-   desc:`8 季内使${frontierNoFort.name}建成 ≥1 级关城且驻军 ≥40 人。`,
+   title:isHegemon?`威服固关（${frontierNoFort.name}）`:`固关筑垒（${frontierNoFort.name}）`,
+   desc:isHegemon?`拓土招致周边戒备：8 季内令${frontierNoFort.name}建成 ≥1 级关城且驻军 ≥40 人。`:`8 季内使${frontierNoFort.name}建成 ≥1 级关城且驻军 ≥40 人。`,
    target:1,deadline:g.turn+8,regions:[frontierNoFort.id],
    rewardLabel:'40物资、4季「边备严整」国诏（战力+6%）',
-  });
+  },isHegemon&&!seen.has('hegemon_coalition'));
  }
  const nonWarPartner=g.world.countries.find(c=>c.id!==g.player&&seat(g,c.id)>=0&&!atWar(g,g.player,c.id));
  if(nonWarPartner){
-  pool.push({
+  const capMacro=new Set(own.map(r=>r.macro)).size;
+  pushOffer({
    id:`amb-trade-${g.turn}`,kind:'trade_streak',
-   title:'商脉贯通',
+   title:capMacro>=2?'商脉贯通 · 跨域实交':'商脉贯通',
    desc:'10 季内经有效商约实交粮食或物资 ≥2 季（不限伙伴）。',
    target:2,deadline:g.turn+10,regions:[seat(g,g.player),seat(g,nonWarPartner.id)].filter(x=>x>=0),
    rewardLabel:'55金、研究+12、商路实践启发',
-  });
+  },false);
  }
- pool.push({
+ pushOffer({
   id:`amb-winter-${g.turn}`,kind:'winter_safe',
   title:'安澜保冬',
-  desc:'8 季内实现连续 2 季全境省区存粮 ≥8 且供粮平衡（无缺粮告警）。',
-  target:2,deadline:g.turn+8,regions:[seat(g,g.player)].filter(x=>x>=0),
+  desc:'8 季内度过 1 个完整冬季，且该冬全境省区存粮 ≥8、无缺粮告警。',
+  target:1,deadline:g.turn+8,regions:[seat(g,g.player)].filter(x=>x>=0),
   rewardLabel:'45金、全境民心+4、信誉+5',
- });
+ },hasHungryOrWinter&&!seen.has('winter_crisis'));
  const totalPop=own.reduce((s,r)=>s+g.provinces[r.id].population,0);
  const popGoal=Math.min(12000*own.length,totalPop+Math.max(150,Math.round(totalPop*0.06)));
- pool.push({
+ pushOffer({
   id:`amb-pop-${g.turn}`,kind:'pop_milestone',
-  title:'休养生息',
+  title:own.length>=10?'抚定十郡 · 休养生息':'休养生息',
   desc:`12 季内使全国实控总人口达到 ${popGoal}（当前 ${totalPop}）。`,
   target:popGoal,deadline:g.turn+12,regions:[seat(g,g.player)].filter(x=>x>=0),
   rewardLabel:'50金、40粮、农政实践启发',
- });
- // Pick 2 distinct options deterministically rotated by turn + seed
- const pick0=pool[0];
- const offset=1+((g.turn+g.world.seed)%(Math.max(1,pool.length-1)));
- const pick1=pool.find((_,idx)=>idx===offset&&pool[idx].kind!==pick0.kind)??pool.find(o=>o.kind!==pick0.kind);
+ },own.length>=10&&!seen.has('ten_cities'));
+
+ const merged=[...priorityPool,...fallbackPool];
+ const pick0=merged[0];
+ if(!pick0)return [];
+ const rest=merged.filter(o=>o.kind!==pick0.kind);
+ const pick1=rest.length?rest[(g.turn+g.world.seed)%rest.length]:undefined;
  return pick1?[pick0,pick1]:[pick0];
 }
 function advanceAmbition(g:Game){
@@ -2531,8 +2622,9 @@ function advanceAmbition(g:Game){
  if(amb&&amb.status==='active'){
   let done=false;
   if(amb.kind==='winter_safe'){
+   const isWinter=(g.turn-1)%4===3;
    const safe=own.length>0&&own.every(r=>g.provinces[r.id].food>=8&&provinceFood(g,r.id).balance>=0);
-   amb.current=safe?amb.current+1:0;
+   if(isWinter&&safe)amb.current=Math.min(amb.target,amb.current+1);
    done=amb.current>=amb.target;
   }else if(amb.kind==='trade_streak'){
    const traded=own.some(r=>g.provinces[r.id].deeds?.lastTradeTurn===g.turn);
@@ -2585,6 +2677,12 @@ function advanceAmbition(g:Game){
   const offers=generateAmbitionOffers(g);
   if(offers.length){
    g.ambitionOffers=offers;
+   const ms=new Set(g.ambitionMilestones??[]);
+   if((g.wars??[]).some(w=>w.a===g.player||w.b===g.player))ms.add('first_war');
+   if(own.length>=10)ms.add('ten_cities');
+   if(own.some(r=>g.provinces[r.id].food<18)||(g.turn-1)%4>=2)ms.add('winter_crisis');
+   if(own.length>=Math.max(10,Math.ceil(g.world.regions.length*0.35)))ms.add('hegemon_coalition');
+   g.ambitionMilestones=[...ms];
    g.report.push('朝廷拟定新阶段方略（二选一），可于「任务」择定。');
   }
  }

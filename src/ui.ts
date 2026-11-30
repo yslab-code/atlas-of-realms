@@ -7,11 +7,13 @@ import {
   cityTierName,
   classifyOutcome,
   coalitionTargets,
+  computeEndingRating,
   createGame,
   difficultyNames,
   effectiveDifficulty,
   endTurn,
   ensureLeaders,
+  expansionFrictionSummary,
   extractKeyTurningPoints,
   fiscalOutlook,
   hasPact,
@@ -257,25 +259,50 @@ function closeDialog() {
   }
 }
 
-function openReplay() {
+function openReplay(initialIdx?: number) {
   if (!game) return;
   const g = game;
   const snaps = g.historySnapshots?.length
     ? g.historySnapshots
     : [{ year: 1 + Math.floor((g.turn - 1) / 4), turn: g.turn, owners: g.world.regions.map((r) => r.owner), headline: '当前疆域态势' }];
   const turningPoints = extractKeyTurningPoints(g, 5);
-  let idx = snaps.length - 1;
-  const milestoneListHtml = turningPoints.length
-    ? `<div class="card"><b>关键转折本纪</b>${turningPoints
-        .map((tp, i) => `<p class="hint"><b>${i + 1}. 第${tp.year}年${tp.season} · ${esc(tp.title)}</b>：${esc(tp.text)}</p>`)
+  const nearestSnapIdx = (turn: number) => {
+    let bestIdx = 0,
+      bestDist = Infinity;
+    snaps.forEach((s, i) => {
+      const dist = Math.abs(s.turn - turn);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    });
+    return bestIdx;
+  };
+  const tpAnchors = turningPoints.map((tp, i) => ({ tp, num: i + 1, snapIdx: nearestSnapIdx(tp.turn) }));
+  let idx = initialIdx !== undefined ? Math.max(0, Math.min(snaps.length - 1, initialIdx)) : snaps.length - 1;
+  const milestoneListHtml = tpAnchors.length
+    ? `<div class="card"><b>关键转折本纪</b>${tpAnchors
+        .map(
+          ({ tp, num, snapIdx }) =>
+            `<p class="hint"><button type="button" class="replay-tp-link" data-replay-jump-map="${snapIdx}"><b>${num}. 第${tp.year}年${tp.season} · ${esc(tp.title)}</b></button>：${esc(tp.text)}</p>`,
+        )
         .join('')}</div>`
     : '';
+  const anchorPinsHtml =
+    tpAnchors.length && snaps.length > 1
+      ? `<div class="replay-anchors" aria-label="关键转折时间锚点">${tpAnchors
+          .map(({ tp, num, snapIdx }) => {
+            const pct = (snapIdx / (snaps.length - 1)) * 100;
+            return `<button type="button" class="replay-pin" style="left:${pct.toFixed(1)}%" data-replay-jump="${snapIdx}" title="第${tp.year}年${tp.season} · ${esc(tp.title)}">${num}</button>`;
+          })
+          .join('')}</div>`
+      : '';
   dialog(
     '疆域与国力本纪',
     `<div class="tabs">${button('疆域变迁', 'replay-tab-map', replayTab === 'map' ? 'on' : '')}${button('国力曲线', 'replay-tab-chart', replayTab === 'chart' ? 'on' : '')}</div>` +
       (replayTab === 'chart'
-        ? `<div class="replay-wrap"><canvas id="replay-canvas" class="replay-canvas chart-canvas" width="440" height="250"></canvas><p class="hint">绿：我方省数 ｜ 朱红：最强他国省数 ｜ 琥珀：我军兵力 ｜ 靛青：国粮+国库（虚线标号为关键转折）</p>${milestoneListHtml}</div>`
-        : `<div class="replay-wrap"><canvas id="replay-canvas" class="replay-canvas" width="440" height="250"></canvas><p id="replay-caption" class="hint"></p><p id="replay-year-log" class="hint"></p><div class="actions"><button type="button" id="replay-prev">上一帧</button><button type="button" id="replay-play" class="primary">自动播放</button><button type="button" id="replay-next">下一帧</button></div><input type="range" id="replay-slider" min="0" max="${Math.max(0, snaps.length - 1)}" value="${idx}" aria-label="回放时间轴"></div>`),
+        ? `<div class="replay-wrap"><canvas id="replay-canvas" class="replay-canvas chart-canvas" width="440" height="250"></canvas><p class="hint">绿：我方省数 ｜ 朱红：最强他国省数 ｜ 琥珀：我军兵力 ｜ 靛青：国粮+国库（点数字或条目跳回该年地图）</p>${milestoneListHtml}</div>`
+        : `<div class="replay-wrap"><canvas id="replay-canvas" class="replay-canvas" width="440" height="250"></canvas><p id="replay-caption" class="hint"></p><p id="replay-year-log" class="hint"></p><div class="actions"><button type="button" id="replay-prev">上一帧</button><button type="button" id="replay-play" class="primary">自动播放</button><button type="button" id="replay-next">下一帧</button></div>${anchorPinsHtml}<input type="range" id="replay-slider" min="0" max="${Math.max(0, snaps.length - 1)}" value="${idx}" aria-label="回放时间轴"></div>`),
     '舆图本纪',
   );
   const canvas = $<HTMLCanvasElement>('replay-canvas');
@@ -335,12 +362,15 @@ function openReplay() {
     drawSeries('#2e6b4f', (p) => p.land, maxLand);
     if (pts.some((p) => p.troops > 0)) drawSeries('#c2852b', (p) => p.troops, maxTroops);
     if (pts.some((p) => p.treasury > 0)) drawSeries('#3b6a7a', (p) => p.treasury, maxTreas);
-    if (turningPoints.length && pts.length >= 1) {
+    const hitDots: { x: number; y: number; snapIdx: number }[] = [];
+    if (tpAnchors.length && pts.length >= 1) {
       const minTurn = pts[0].turn;
       const maxTurn = Math.max(minTurn + 1, pts[pts.length - 1].turn);
-      turningPoints.forEach((tp, idxTp) => {
+      tpAnchors.forEach(({ tp, num, snapIdx }, idxTp) => {
         const ratio = pts.length <= 1 ? 0.5 : Math.max(0, Math.min(1, (tp.turn - minTurn) / (maxTurn - minTurn)));
         const tx = padL + ratio * cw;
+        const cyDot = padT + 8 + (idxTp % 2) * 12;
+        hitDots.push({ x: tx, y: cyDot, snapIdx });
         ctx.save();
         ctx.strokeStyle = 'rgba(158, 107, 43, 0.58)';
         ctx.lineWidth = 1;
@@ -352,12 +382,12 @@ function openReplay() {
         ctx.setLineDash([]);
         ctx.fillStyle = '#9e6b2b';
         ctx.beginPath();
-        ctx.arc(tx, padT + 8 + (idxTp % 2) * 12, 7, 0, Math.PI * 2);
+        ctx.arc(tx, cyDot, 7, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#fff9eb';
         ctx.font = '700 9px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(String(idxTp + 1), tx, padT + 11 + (idxTp % 2) * 12);
+        ctx.fillText(String(num), tx, cyDot + 3);
         ctx.restore();
       });
     }
@@ -366,6 +396,22 @@ function openReplay() {
     ctx.fillText(`第${pts[0].year}年`, padL, canvas.height - 8);
     ctx.fillText(`第${pts[pts.length - 1].year}年`, canvas.width - 54, canvas.height - 8);
     ctx.fillText(`领土(${pts[pts.length - 1].land}/${g.world.regions.length})`, padL + 4, padT + 11);
+    canvas.onclick = (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const cx = ((ev.clientX - rect.left) * canvas.width) / Math.max(1, rect.width);
+      const cy = ((ev.clientY - rect.top) * canvas.height) / Math.max(1, rect.height);
+      const hit = hitDots.find((d) => Math.hypot(cx - d.x, cy - d.y) <= 13);
+      if (hit) {
+        replayTab = 'map';
+        openReplay(hit.snapIdx);
+      }
+    };
+    modal.querySelectorAll<HTMLElement>('[data-replay-jump-map]').forEach((el) => {
+      el.onclick = () => {
+        replayTab = 'map';
+        openReplay(Number(el.dataset.replayJumpMap));
+      };
+    });
     return;
   }
   const slider = $<HTMLInputElement>('replay-slider');
@@ -414,6 +460,9 @@ function openReplay() {
       : '当年政局平稳。';
   };
   slider.oninput = () => drawFrame(Number(slider.value));
+  modal.querySelectorAll<HTMLElement>('[data-replay-jump]').forEach((el) => {
+    el.onclick = () => drawFrame(Number(el.dataset.replayJump));
+  });
   $<HTMLButtonElement>('replay-prev').onclick = () => drawFrame(idx - 1);
   $<HTMLButtonElement>('replay-next').onclick = () => drawFrame(idx + 1);
   playBtn.onclick = () => {
@@ -1475,9 +1524,13 @@ function renderPanel() {
           )
           .join('')
       : '';
+    const fric = expansionFrictionSummary(g);
+    const fricHtml = fric.items.length
+      ? `<details class="card"><summary>扩张摩擦与治理负担（${fric.items.length} 项）</summary><ul>${fric.items.map((it) => `<li class="hint">${esc(it)}</li>`).join('')}</ul></details>`
+      : '';
     shell(
       '季度国报',
-      `<div class="tabs mobile-subtabs">${button('季度国报', 'tab-国报', 'on')}${button('推演任务', 'tab-任务')}</div>${decisionCard(g)}${envoys(g)}${majorHtml}${edictsHtml}${mandatesHtml}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${chronicleHtml}${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
+      `<div class="tabs mobile-subtabs">${button('季度国报', 'tab-国报', 'on')}${button('推演任务', 'tab-任务')}</div>${decisionCard(g)}${envoys(g)}${majorHtml}${edictsHtml}${mandatesHtml}${fricHtml}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${chronicleHtml}${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
       '第 ' + g.turn + ' 季',
     );
     return;
@@ -1723,6 +1776,10 @@ function next() {
     const debriefHtml = debrief
       ? `<div class="card edict-card"><b>${esc(debrief.routeLabel)}</b><p>${esc(debrief.detail)}</p><table class="debrief-table"><thead><tr><th>维度</th><th>本局实绩</th><th>另一路线对照</th></tr></thead><tbody>${debrief.rows.map((row) => `<tr><td>${esc(row.metric)}</td><td>${esc(row.actual)}</td><td>${esc(row.alt)}</td></tr>`).join('')}</tbody></table><p class="hint">${esc(debrief.altHint)}</p></div>`
       : '';
+    const rating = !debrief ? computeEndingRating(game) : null;
+    const ratingHtml = rating
+      ? `<div class="card edict-card rating-card"><b>综合评定：${esc(rating.grade)}等 · ${esc(rating.title)}</b><p class="hint">${esc(rating.epitaph)}</p></div>`
+      : '';
     const turnsLog = !debrief ? extractKeyTurningPoints(game, 3) : [];
     const turningHtml = turnsLog.length
       ? `<div class="card"><b>本局关键转折</b>${turnsLog
@@ -1744,7 +1801,7 @@ function next() {
           button('按原始开局换国', 'switch-country') +
           button('从当前局势另开沙盒', 'switch-country-current') +
           (game.playstyle === 'quick' ? button('换国/开新局', 'to-title') : '');
-    dialog(heading, '<p>' + esc(result) + '</p>' + debriefHtml + turningHtml + '<div class="actions">' + actionsHtml + '</div>');
+    dialog(heading, '<p>' + esc(result) + '</p>' + ratingHtml + debriefHtml + turningHtml + '<div class="actions">' + actionsHtml + '</div>');
   } else if (game.story && storyDecision(game)?.id && storyDecision(game)?.id !== oldDecision) {
     dialog('待批奏议', decisionCard(game), '中书');
   } else if (newlyUnlocked.length) {

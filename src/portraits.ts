@@ -4,6 +4,8 @@ import {
   aptitude,
   previewOrder,
   talentLoyalty,
+  talentStance,
+  talentStanceNames,
   type Action,
   type Game,
   type Role,
@@ -58,7 +60,7 @@ export function talentRoster(g: Game) {
   return `<div class="roster-heading"><h3>在籍人才</h3><small>${talents.length} 人</small></div><div class="talent-roster">${talents
     .map(
       (t) =>
-        `<button type="button" class="talent-card" data-inspect-talent="${t.id}" aria-label="查看${esc(t.name)}并任命"><span class="portrait-thumb">${art(g, t)}</span><span class="talent-caption"><b>${esc(t.name)}</b><small>${discipline[t.focus]} · ${position[t.role]} · 第 ${t.retire} 季致仕</small></span></button>`,
+        `<button type="button" class="talent-card" data-inspect-talent="${t.id}" aria-label="查看${esc(t.name)}并任命"><span class="portrait-thumb">${art(g, t)}</span><span class="talent-caption"><b>${esc(t.name)}</b><small>${discipline[t.focus]} · ${talentStanceNames[talentStance(t)]} · ${position[t.role]}</small></span></button>`,
     )
     .join('')}</div>`;
 }
@@ -98,7 +100,8 @@ export function talentDossier(g: Game, t: Talent, selected: number) {
   const ledgerHtml = t.ledger?.length
     ? `<details class="small" open><summary>君臣记账（忠心 ${loy} · ${loyTag}）</summary><ul>${t.ledger.slice(-4).reverse().map((d) => `<li>${esc(d)}</li>`).join('')}</ul></details>`
     : `<p class="hint">忠心：${loy}（${loyTag}）</p>`;
-  return `<div class="talent-dossier"><figure class="portrait-leaf">${art(g, t)}<figcaption>${plate(g, t) < 6 ? '历史人物 · 艺术演绎' : '本局架空人物'}</figcaption></figure><div class="dossier-facts"><h3>${esc(t.name)}</h3><p>${discipline[t.focus]} · 才能 ${t.skill}${statusNotes.length ? ' · ' + esc(statusNotes.join(' / ')) : ''}</p><p class="hint">${esc(mandateNote)}</p><dl><div><dt>现职</dt><dd>${esc(post(g, t))}</dd></div><div><dt>致仕</dt><dd>第 ${t.retire} 季</dd></div></dl>${ledgerHtml}${deedsHtml}<form class="appointment" data-form="appoint"><label>任命职务<select name="role">${opts(
+  const stanceLabel = talentStanceNames[talentStance(t)];
+  return `<div class="talent-dossier"><figure class="portrait-leaf">${art(g, t)}<figcaption>${plate(g, t) < 6 ? '历史人物 · 艺术演绎' : '本局架空人物'}</figcaption></figure><div class="dossier-facts"><h3>${esc(t.name)}</h3><p>${discipline[t.focus]} · 才能 ${t.skill} · 政见${stanceLabel}${statusNotes.length ? ' · ' + esc(statusNotes.join(' / ')) : ''}</p><p class="hint">${esc(mandateNote)}</p><dl><div><dt>现职</dt><dd>${esc(post(g, t))}</dd></div><div><dt>致仕</dt><dd>第 ${t.retire} 季</dd></div></dl>${ledgerHtml}${deedsHtml}<form class="appointment" data-form="appoint"><label>任命职务<select name="role">${opts(
     [
       ['governor', '地方官'],
       ['inspector', '巡按（大区）'],

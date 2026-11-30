@@ -159,9 +159,9 @@ function audience(g:Game):Decision|null{
    choice('grain','从国仓急赈济民','拨国粮30至当地（民心+10，本季难民免散）。',{grain:30},()=>{g.provinces[hungry.id].food+=45;morale(g.provinces[hungry.id],10);}),
    choice('reserve','平粜限价保军','拨20金补贴市价（省粮+22，民心−3）。',{gold:20},()=>{g.provinces[hungry.id].food+=22;morale(g.provinces[hungry.id],-3);}));
 
- // 2. Core governance grain dilemma: needy province vs frontier garrison (only when crisis exists!)
+ // 2. Core governance grain dilemma: needy province vs frontier garrison (relaxed in winter!)
  const poorProvince=own.find(r=>!(g.mandates??[]).some(m=>m.status==='active'&&m.kind==='relief_commission'&&m.regionId===r.id)&&
-  (g.provinces[r.id].food<18||provinceFood(g,r.id).balance<0));
+  (g.provinces[r.id].food<18||provinceFood(g,r.id).balance<0||((g.turn-1)%4===3&&g.provinces[r.id].food<26)));
  const frontierGuard=own.find(r=>r.id!==poorProvince?.id&&(n.armies.some(a=>a.region===r.id&&a.troops>0)||r.neighbors.some(v=>g.world.regions[v].owner!==g.player)));
  if(poorProvince&&frontierGuard&&ready('dilemma',9)){
   const pPoor=g.provinces[poorProvince.id],pFront=g.provinces[frontierGuard.id];
@@ -200,6 +200,12 @@ function audience(g:Game):Decision|null{
      morale(pFront,3);
      if(frontGuardGeneral)adjustTalentLoyalty(frontGuardGeneral,10,`第${g.turn}季：朝廷优先保${frontierGuard.name}军储 (+10)`);
      if(exec)adjustTalentLoyalty(exec,-8,`第${g.turn}季：${poorProvince.name}请赈未获足额 (-8)`);
+     g.pendingGrievances=(g.pendingGrievances??[]).filter(gr=>!(gr.kind==='slighted_relief'&&gr.regionId===poorProvince.id));
+     g.pendingGrievances.push({
+      id:`rel-${poorProvince.id}-${g.turn}`,kind:'slighted_relief',regionId:poorProvince.id,
+      ...(exec?{talentId:exec.id}:{}),turn:g.turn,
+      note:`第${g.turn}季先保边军而未足赈${poorProvince.name}`,
+     });
      addChronicle(g,'mandate',`先保${frontierGuard.name}边军`,
       `御批先保${frontierGuard.name}军需，${poorProvince.name}未获足额赈济。`,[frontierGuard.id,poorProvince.id]);
     })
@@ -270,6 +276,68 @@ function audience(g:Game):Decision|null{
     choice('reassign','申明中枢法度','不耗国库、研策 +6，但'+disgruntled.name+'忠心 -8。',{},()=>{
      n.research+=6;
      adjustTalentLoyalty(disgruntled,-8,`第${g.turn}季：直谏未纳、仍申法度 (-8)`);
+    })
+   ]
+  };
+ }
+ const grievance=(g.pendingGrievances??[]).find(gr=>g.turn>=gr.turn+1&&g.world.regions[gr.regionId]?.owner===g.player);
+ if(grievance&&ready('grievance',2)){
+  const grR=g.world.regions[grievance.regionId],grP=g.provinces[grR.id];
+  const grTalent=grievance.talentId!==undefined?n.talents.find(t=>t.id===grievance.talentId):undefined;
+  const clearGrievance=()=>{g.pendingGrievances=(g.pendingGrievances??[]).filter(x=>x.id!==grievance.id);};
+  if(grievance.kind==='slighted_relief'){
+   return {
+    id:'grievance-'+year,
+    title:`请命 · ${grR.name}守令追诉旧赈`,
+    text:`${grTalent?.name??grR.name+'守令'}重申「${grievance.note}」，${grR.name}父老望朝廷体恤赋役或补拨赈粮。`,
+    options:[
+     choice('remit',`缓征${grR.name}四季`,'免收当地四季赋税（民心 +5），安抚守令忠心 +12。',{},()=>{
+      clearGrievance();
+      order(g,{type:'taxRemission',region:grR.id,seasons:4},g.player);
+      morale(grP,5);
+      if(grTalent)adjustTalentLoyalty(grTalent,12,`第${g.turn}季：缓征${grR.name}解旧怨 (+12)`);
+      addChronicle(g,'mandate',`${grR.name}追赈缓征`,`追补去年赈缺，准${grR.name}缓征四季以安地方。`,[grR.id]);
+     }),
+     choice('grant_grain',`补拨 16 粮济${grR.name}`,'从国仓补发 16 粮入当地，民心 +6、守令忠心 +15。',{grain:16},()=>{
+      clearGrievance();
+      grP.food+=16;morale(grP,6);
+      if(grTalent)adjustTalentLoyalty(grTalent,15,`第${g.turn}季：朝廷补拨${grR.name} 16 粮 (+15)`);
+      addChronicle(g,'mandate',`${grR.name}补拨赈粮`,`从国仓补发 16 粮兑付前诺，君臣复和。`,[grR.id]);
+     }),
+     choice('dismiss','申饬驳回','坚申中枢调度为先：若该臣在任则乞休退居，忠心 -12。',{},()=>{
+      clearGrievance();
+      morale(grP,-4);
+      if(grTalent){
+       adjustTalentLoyalty(grTalent,-12,`第${g.turn}季：追诉遭驳斥并乞休退任 (-12)`);
+       if(grTalent.role!=='idle'){grTalent.role='idle';grTalent.target=-1;}
+      }
+      addChronicle(g,'mandate',`${grR.name}请赈被驳`,`朝廷驳回${grR.name}追诉，守臣解印求去。`,[grR.id]);
+     })
+    ]
+   };
+  }
+  return {
+   id:'grievance-'+year,
+   title:`边议 · ${grR.name}边将抵触收税`,
+   text:`${grTalent?.name??grR.name+'守边僚属'}申诉「${grievance.note}」，前线军需吃紧，请朝廷赐抚或另行调任。`,
+   options:[
+    choice('appease_gold','赐 25 金抚慰边将','支 25 金犒赏军吏，忠心 +18，当地民心 +5。',{gold:25},()=>{
+     clearGrievance();morale(grP,5);
+     if(grTalent)adjustTalentLoyalty(grTalent,18,`第${g.turn}季：赐金安抚边防抵触 (+18)`);
+     addChronicle(g,'frontier',`抚慰${grR.name}边将`,`赐 25 金平息${grR.name}收回留税后军怨。`,[grR.id]);
+    }),
+    choice('supply_front','补拨 20 军粮稳防','拨国仓 20 粮直入边城，忠心 +12、民心 +3。',{grain:20},()=>{
+     clearGrievance();grP.food+=20;morale(grP,3);
+     if(grTalent)adjustTalentLoyalty(grTalent,12,`第${g.turn}季：补拨 20 军粮平抑收税怨言 (+12)`);
+     addChronicle(g,'frontier',`补粮稳${grR.name}边防`,`补拨 20 粮安顿${grR.name}守军。`,[grR.id]);
+    }),
+    choice('rotate_officer','支 10 金易将调岗','给 10 金安顿差费，将怨臣调回待任以消隐患。',{gold:10},()=>{
+     clearGrievance();
+     if(grTalent){
+      adjustTalentLoyalty(grTalent,-5,`第${g.turn}季：因抵触留税政策被调回待任 (-5)`);
+      grTalent.role='idle';grTalent.target=-1;
+     }
+     addChronicle(g,'frontier',`${grR.name}易将调防`,`调回抵触收税的边防主官，另候朝命。`,[grR.id]);
     })
    ]
   };

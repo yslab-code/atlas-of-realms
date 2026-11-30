@@ -1336,7 +1336,15 @@ export class AtlasMap {
         const mx = sx(r) + 11,
           my = sy(r) + 8;
         if (!visible(mx, my)) continue;
-        c.fillStyle = '#94621f';
+        const glyph =
+          m.kind === 'relief_commission'
+            ? '赈'
+            : m.kind === 'tax_remission'
+              ? '免'
+              : m.kind === 'frontier_retention'
+                ? '留'
+                : '诏';
+        c.fillStyle = m.kind === 'relief_commission' ? '#286446' : m.kind === 'tax_remission' ? '#365f82' : '#94621f';
         c.fillRect(mx - 6, my - 6, 12, 12);
         c.strokeStyle = '#f5e4b8';
         c.lineWidth = 0.8;
@@ -1344,7 +1352,7 @@ export class AtlasMap {
         c.fillStyle = '#fff7df';
         c.font = '700 8px "Noto Serif CJK SC", SimSun, serif';
         c.textAlign = 'center';
-        c.fillText('诏', mx, my + 2.8);
+        c.fillText(glyph, mx, my + 2.8);
       }
       if (this.layer === 'diplomacy') {
         const refOwner =
