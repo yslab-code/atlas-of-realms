@@ -1005,3 +1005,14 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
   background: #8f3b2e;
   color: #fff6ea;
 }
+.delta-up {
+  color: #256841;
+  font-weight: 600;
+}
+.delta-down {
+  color: #9e382b;
+  font-weight: 600;
+}
+.edict-card {
+  border-left: 3px solid #9e6b2b;
+}

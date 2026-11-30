@@ -219,6 +219,27 @@ export function renderGovernment(
   }
   if (section === '国策') {
     const pol = n.policies ?? {};
+    const edicts = (n.edicts ?? []).filter((e) => e.remaining > 0);
+    const edictSummary = edicts.length
+      ? '<div class="card edict-card"><b>生效中的朝廷国诏（来自御案批复）</b>' +
+        edicts
+          .map((e) => {
+            const fx = [
+              e.harvestPct ? `农产 ${e.harvestPct > 0 ? '+' : ''}${Math.round(e.harvestPct * 100)}%` : '',
+              e.taxPct ? `税入 ${e.taxPct > 0 ? '+' : ''}${Math.round(e.taxPct * 100)}%` : '',
+              e.popGrowthPct ? `人口 ${e.popGrowthPct > 0 ? '+' : ''}${(e.popGrowthPct * 100).toFixed(1)}%/季` : '',
+              e.moraleDelta ? `民心 ${e.moraleDelta > 0 ? '+' : ''}${e.moraleDelta}/季` : '',
+              e.combatPct ? `战力 ${e.combatPct > 0 ? '+' : ''}${Math.round(e.combatPct * 100)}%` : '',
+              e.researchBonus ? `研究 +${e.researchBonus}/季` : '',
+              e.recruitDiscountPct ? `募兵省 ${Math.round(e.recruitDiscountPct * 100)}%` : '',
+            ]
+              .filter(Boolean)
+              .join('、');
+            return `<p class="hint">• <b>${esc(e.label)}</b>（余 ${e.remaining} 季）：${esc(fx || '持续生效')}</p>`;
+          })
+          .join('') +
+        '</div>'
+      : '';
     const policyForm = (heading: string, key: keyof NationPolicies, current: string, pairs: Pair[], note: string) =>
       form(
         heading,
@@ -229,16 +250,18 @@ export function renderGovernment(
         '颁行国策',
       );
     html =
-      '<p class="hint">朝廷国策与地方生产姿态相辅相成：可按财税、兵制、粮贸或边备形势随时调整。</p>' +
+      '<p class="hint">朝廷国策与地方生产姿态将显著左右人口繁衍、税入、科研与军力；可随时依局势改弦更张。</p>' +
+      edictSummary +
       policyForm(
         '军制方略',
         'military',
         pol.military ?? 'standard',
         [
           ['standard', '常备募兵（沿用标准军制）'],
-          ['rotation', '府兵轮戍（驻粮减两成，首次越境另备粮）'],
+          ['rotation', '府兵轮戍（驻粮 -35%，人口成长加速，募兵耗物 +20%）'],
+          ['conscription', '全民征兵（募兵省 25%、战力 +8%，驻粮 +20%、民心 -1/季）'],
         ],
-        '适合长期多军屯戍而物资较裕之时，以减省军粮消耗。',
+        '轮戍适合久守繁衍生息，全民征兵适合战时暴兵速胜。',
       ) +
       policyForm(
         '育才取士',
@@ -246,10 +269,10 @@ export function renderGovernment(
         pol.recruit ?? 'recommend',
         [
           ['recommend', '郡县荐举（常规育才）'],
-          ['exam', '科举取士（学席/进修每季 +1，在读支 4 金）'],
-          ['merit', '军功拔擢（野战守城胜绩使学席 +2）'],
+          ['exam', '科举取士（学席/进修 +2/季、研究 +2/季，在读支 4 金）'],
+          ['merit', '军功拔擢（全军战力 +4%，胜战助学席 +3、研究 +4）'],
         ],
-        '加速新才毕业与在职进修；科举仅当学舍有人在读时扣取 4 金经费。',
+        '科举可快速量产文官与科研点数，军功制适合连战取才。',
       ) +
       policyForm(
         '粮贸禁例',
@@ -257,9 +280,10 @@ export function renderGovernment(
         pol.trade ?? 'open',
         [
           ['open', '自由通商（不设国仓出口底线）'],
-          ['grain_floor', '保粮底线（国粮 < 120 暂停外销粮契）'],
+          ['grain_floor', '保粮底线（各省仓容 +25，国粮 < 120 暂停外销粮契）'],
+          ['mercantile', '重商兴利（市集每级 +2 金、商队运费 -35%，农产基数 -6%）'],
         ],
-        '战时防粮仓见底：国粮低于 120 自动停售粮食而不违约，余外物资照常交割。',
+        '保粮防断顿兼增仓容，重商则以微幅让农换取巨额商税暴涨。',
       ) +
       policyForm(
         '边疆政制',
@@ -267,9 +291,10 @@ export function renderGovernment(
         pol.frontier ?? 'direct',
         [
           ['direct', '中央直辖（留半税 12 季，上缴五成）'],
-          ['jimi', '羁縻安边（留税延至 20 季、地方留六成且加民心与反策反）'],
+          ['jimi', '羁縻安边（留税延至 20 季、地方留六成、民心 +2 与防策反 +12）'],
+          ['tuntian', '边疆军屯（≥20人驻军省农产 +15%、驻粮 -25%，市税略减）'],
         ],
-        '边陲留税省区配合羁縻安边，更能安抚远地军民。',
+        '羁縻重在稳边防渗透，军屯可让前线大军自给自足。',
       ) +
       form(
         '地方生产姿态（全境可调）',
@@ -288,7 +313,7 @@ export function renderGovernment(
             Object.entries(provinceStanceNames),
             g.provinces[local]?.stance ?? 'normal',
           ) +
-          '<p class="hint">劝农须 ≥1 级农庄；官作须 ≥1 级市场且通京畿粮道，方可将余粮折炼物资。</p>',
+          '<p class="hint">劝农大幅提振粮食与人口（税入降两成）；官作每次至多折炼 16 物资；备荒 +40 仓容且减灾 25%。</p>',
         'setProvinceStance',
         '调整姿态',
       );

@@ -20,6 +20,7 @@ import {
   previewCombat,
   previewOrder,
   provinceFood,
+  provinceOutlook,
   provinceStanceNames,
   recoverLegacyState,
   reputation,
@@ -965,6 +966,9 @@ function renderDock() {
         `<div class="actions quick-actions">${stanceControl}${quickBtn('赈济本区(30粮)', 'quick-relief', reliefPreview)}${quickBtn('募兵 40', 'quick-recruit', recruitPreview)}${button('调粮至此', 'quick-transfer-to')}${button('从本区调出', 'quick-transfer-from')}${button('营建本区', 'go-local')}${ownArmies.map((a) => button('第' + (a.id + 1) + '军选点行军', 'target-army-' + a.id) + (a.target !== null ? button((a.movedSteps ?? 0) > 0 ? '驻防' : '撤令', ((a.movedSteps ?? 0) > 0 ? 'defend-army-' : 'cancel-pending-') + a.id) : a.sieging !== undefined ? button('停围驻防', 'defend-army-' + a.id) : a.troops > 20 ? button('复员' + Math.min(20, a.troops), 'demob-army-' + a.id) : '')).join('')}</div>`
       : `<div class="actions">${button('打开国书 · 与' + c.name + '交涉', 'open-diplomacy-' + c.id, 'primary')}${enemySiegeArmy ? quickBtn('围守削城', 'siege-city-' + selected, enemySiegeCheck) : ''}${button('进入外交总览', 'go-diplomacy')}</div>`;
 
+  const out = provinceOutlook(g, selected);
+  const statDelta = (k: string, val: number, d: number, unit = '') =>
+    `<div class="stat"><small>${esc(k)}</small><b>${esc(val)}${esc(unit)}</b>${d !== 0 ? `<small class="${d > 0 ? 'delta-up' : 'delta-down'}"> ${d > 0 ? '+' : '−'}${Math.abs(d)}/季</small>` : ''}</div>`;
   const subvertWarnBanner =
     r.owner === g.player && p.buildingLog?.subvertWarned
       ? `<div class="warn-banner"><b>⚠ 细作预警：</b>外使潜图${esc(r.name)}！${button('查访反制(25金)', 'quick-counter-' + selected, 'danger')}</div>`
@@ -972,7 +976,7 @@ function renderDock() {
   const tierText = cityTierName(g, selected);
   const sealBadge = p.citySeal ? ` · <span class="seal-badge">${esc(CITY_SEALS[p.citySeal].name)}印</span>` : '';
   const siegeNote = p.siegeDamage ? ` · <span class="danger">城防受围削损 ${p.siegeDamage}/2 层</span>` : '';
-  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''} · ${esc(tierText)}${sealBadge}${p.retainedTax ? ' · 留税守边' : ''}${siegeNote}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll">${subvertWarnBanner}<div class="grid">${stat('人口', p.population)}${stat('存粮', p.food)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${stat('民心', p.morale)}${stat('税级', food.tax + ' 级 · ' + (p.tax >= 0 ? '省级特例' : g.nations[r.owner].areaTaxes?.[r.macro] !== undefined ? '大区方针' : '全国方针'))}</div>${fieldNotes.length ? '<div class="field-notes">' + fieldNotes.join('<br>') + '</div>' : ''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}　关城 ${p.buildings.fort ?? 0}　驿站 ${p.buildings.post ?? 0}　农庄 ${p.buildings.farm ?? 0}　兵营 ${p.buildings.barracks ?? 0}　行人馆 ${p.buildings.embassy ?? 0}${bImpact ? '<br>' + esc(bImpact) : ''}</p>${access.blocks
+  dock.innerHTML = `<div class="panelhead"><div><small><span class="swatch" style="background:${paint(c.id)}"></span>${esc(c.name)} · ${esc(r.terrain)}${r.port ? ' · 港口' : ''}${r.hub ? ' · 枢纽' : ''} · ${esc(tierText)}${sealBadge}${p.retainedTax ? ' · 留税守边' : ''}${siegeNote}</small><h3>${esc(r.name)}</h3></div>${button('×', 'close-dock', 'close')}</div><div class="scroll">${subvertWarnBanner}<div class="grid">${statDelta('人口', p.population, out.popDelta)}${statDelta('存粮', p.food, out.foodDelta)}${stat('预计产粮', food.harvest)}${stat('预计口粮消耗', food.intake)}${statDelta('民心', p.morale, out.moraleDelta)}${stat('预计税入', out.taxGold + ' 金/季')}${stat('税级', food.tax + ' 级 · ' + (p.tax >= 0 ? '省级特例' : g.nations[r.owner].areaTaxes?.[r.macro] !== undefined ? '大区方针' : '全国方针'))}</div>${fieldNotes.length ? '<div class="field-notes">' + fieldNotes.join('<br>') + '</div>' : ''}<p class="hint">${p.disaster ? esc(p.disaster.kind) + ' · 余 ' + p.disaster.remaining + ' 季' : '灾情平稳'}　${esc(access.text)}<br>粮仓 ${p.buildings.warehouse}　堤防 ${p.buildings.levee}　学校 ${p.buildings.school}　市场 ${p.buildings.market}　关城 ${p.buildings.fort ?? 0}　驿站 ${p.buildings.post ?? 0}　农庄 ${p.buildings.farm ?? 0}　兵营 ${p.buildings.barracks ?? 0}　行人馆 ${p.buildings.embassy ?? 0}${bImpact ? '<br>' + esc(bImpact) : ''}</p>${access.blocks
     .filter((id) => id !== selected)
     .slice(0, 3)
     .map((id) => button('定位阻断 · ' + g.world.regions[id].name, 'loc-' + id))
@@ -1106,9 +1110,31 @@ function renderPanel() {
           )
           .join('')
       : '';
+    const edicts = (g.nations[g.player].edicts ?? []).filter((e) => e.remaining > 0);
+    const edictsHtml = edicts.length
+      ? '<h3>生效中的国诏</h3>' +
+        edicts
+          .map(
+            (e) =>
+              `<div class="card edict-card"><b>${esc(e.label)}</b> <small>余 ${e.remaining} 季</small><p class="hint">${esc(
+                [
+                  e.harvestPct ? `农产 ${e.harvestPct > 0 ? '+' : ''}${Math.round(e.harvestPct * 100)}%` : '',
+                  e.taxPct ? `税入 ${e.taxPct > 0 ? '+' : ''}${Math.round(e.taxPct * 100)}%` : '',
+                  e.popGrowthPct ? `人口 ${e.popGrowthPct > 0 ? '+' : ''}${(e.popGrowthPct * 100).toFixed(1)}%/季` : '',
+                  e.moraleDelta ? `民心 ${e.moraleDelta > 0 ? '+' : ''}${e.moraleDelta}/季` : '',
+                  e.combatPct ? `战力 ${e.combatPct > 0 ? '+' : ''}${Math.round(e.combatPct * 100)}%` : '',
+                  e.researchBonus ? `研究 +${e.researchBonus}/季` : '',
+                  e.recruitDiscountPct ? `募兵省 ${Math.round(e.recruitDiscountPct * 100)}%` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              )}</p></div>`,
+          )
+          .join('')
+      : '';
     shell(
       '季度国报',
-      `${decisionCard(g)}${envoys(g)}${majorHtml}${mandatesHtml}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${chronicleHtml}${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
+      `${decisionCard(g)}${envoys(g)}${majorHtml}${edictsHtml}${mandatesHtml}<div class="section">${g.report.length ? g.report.map((s) => `<div class="reportline">${esc(s)}</div>`).join('') : '本季国政平稳。'}</div>${chronicleHtml}${foreign ? '<h3>灾害预警</h3><div class="list">' + foreign + '</div>' : ''}`,
       '第 ' + g.turn + ' 季',
     );
     return;

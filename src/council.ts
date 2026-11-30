@@ -1,4 +1,4 @@
-import {addChronicle,aptitude,atWar,hasPact,openEdge,order,provinceFood,reputation,seat,supplyRoute,type Game,type Result} from './rules.js';
+import {addChronicle,addEdict,aptitude,atWar,hasPact,openEdge,order,provinceFood,reputation,seat,supplyRoute,type Game,type Result} from './rules.js';
 import {chronicle} from './stories.js';
 declare module './rules.js' { interface Game {councilTurn?:number;councilHistory?:Record<string,number>} }
 type Cost=Partial<Record<'gold'|'grain'|'goods',number>>;
@@ -149,12 +149,12 @@ function audience(g:Game):Decision|null{
    };
   }
  }
- if(year<3||year%3!==0)return null;
+ if(year<3)return null;
  const hungry=own.find(r=>g.provinces[r.id].food<8);
  if(hungry&&(n.shortage>0||hungry.id===capital)&&ready('shortage',6))
   return card('shortage-'+year,'急奏 · '+hungry.name+'粮价骤起','当地存粮即将告罄，商人和官仓分别呈上补给方案。',
-   choice('grain','从国仓赈给','拨国粮30至当地，民心+6。',{grain:30},()=>{g.provinces[hungry.id].food+=30;morale(g.provinces[hungry.id],6);}),
-   choice('reserve','平粜限价保军','拨20金补贴市价、省粮+14，民心−2。',{gold:20},()=>{g.provinces[hungry.id].food+=14;morale(g.provinces[hungry.id],-2);}));
+   choice('grain','从国仓急赈济民','拨国粮30至当地（民心+10，本季难民免散）。',{grain:30},()=>{g.provinces[hungry.id].food+=45;morale(g.provinces[hungry.id],10);}),
+   choice('reserve','平粜限价保军','拨20金补贴市价（省粮+22，民心−3）。',{gold:20},()=>{g.provinces[hungry.id].food+=22;morale(g.provinces[hungry.id],-3);}));
 
  // 2. Core governance grain dilemma: needy province vs frontier garrison (only when crisis exists!)
  const poorProvince=own.find(r=>!(g.mandates??[]).some(m=>m.status==='active'&&m.kind==='relief_commission'&&m.regionId===r.id)&&
@@ -249,36 +249,39 @@ function audience(g:Game):Decision|null{
   const lostR=g.world.regions[lost.region],foeName=g.world.countries[lost.enemy]?.name??'敌军';
   const nearOwn=own.find(r=>lostR.neighbors.includes(r.id))??own[0];
   if(nearOwn)return card('loss-'+year,'失地 · '+lostR.name+'陷落急报',foeName+'攻占'+lostR.name+'，边郡震动。朝中献出反击与固守两策。',
-   choice('counter','重赏募兵反击','耗40金25物资，于'+nearOwn.name+'整编45人备战，民心+4。',{gold:40,goods:25},()=>{
-    const p=g.provinces[nearOwn.id];morale(p,4);
+   choice('counter','重赏募兵反击','耗40金25物资，于'+nearOwn.name+'整编60人备战、民心+6，颁「枕戈待旦」4季（战力+8%、募兵省15%）。',{gold:40,goods:25},()=>{
+    const p=g.provinces[nearOwn.id];morale(p,6);
     const a=n.armies.find(x=>x.region===nearOwn.id&&x.target===null);
-    if(a)a.troops+=45;else n.armies.push({id:n.nextArmy++,region:nearOwn.id,troops:45,target:null,defending:true});
+    if(a)a.troops+=60;else n.armies.push({id:n.nextArmy++,region:nearOwn.id,troops:60,target:null,defending:true});
+    addEdict(n,{id:'edict-loss',label:'枕戈待旦（反攻国诏）',remaining:4,combatPct:0.08,recruitDiscountPct:0.15});
    }),
-   choice('hold','筑关固守内线','耗40物资于'+nearOwn.name+'筑1级关城、本季免税安民（民心+6）。',{goods:40},()=>{
-    const p=g.provinces[nearOwn.id];p.buildings.fort=Math.min(3,(p.buildings.fort??0)+1);p.tax=0;morale(p,6);
+   choice('hold','筑关固守内线','耗40物资于'+nearOwn.name+'筑1级关城、本季免税安民（民心+10），全国4季守御战力+6%。',{goods:40},()=>{
+    const p=g.provinces[nearOwn.id];p.buildings.fort=Math.min(3,(p.buildings.fort??0)+1);p.tax=0;morale(p,10);
+    addEdict(n,{id:'edict-loss',label:'坚壁清野（固守国诏）',remaining:4,combatPct:0.06,harvestPct:-0.05});
    }));
  }
  const floodWarn=g.forecast.find(f=>f.kind==='洪水'&&g.world.regions[f.region].owner===g.player);
  if(floodWarn&&ready('flood',6)){
   const r=g.world.regions[floodWarn.region],p=g.provinces[r.id];
   return card('flood-'+year,'河工 · '+r.name+'水患预警','气象官报称'+r.name+'将逢洪水，工部与地方各自请示应对。',
-   choice('dyke','急调物资抢筑堤防','耗30物资直接修筑1级堤防（受限3级），民心+3。',{goods:30},()=>{p.buildings.levee=Math.min(3,p.buildings.levee+1);morale(p,3);}),
-   choice('evac','高地避险保粮','拨20金安置低洼民户，本省增粮16、民心+1。',{gold:20},()=>{p.food+=16;morale(p,1);}));
+   choice('dyke','急调物资抢筑堤防','耗30物资直接修筑1级堤防（受限3级），民心+5，全境4季农产+6%。',{goods:30},()=>{p.buildings.levee=Math.min(3,p.buildings.levee+1);morale(p,5);addEdict(n,{id:'edict-flood',label:'兴修河防',remaining:4,harvestPct:0.06});}),
+   choice('evac','高地避险保民蓄粮','拨25金安置低洼民户，本省增粮28、增口40、民心+3。',{gold:25},()=>{p.food+=28;p.population+=40;morale(p,3);}));
  }
  const drought=own.find(r=>g.provinces[r.id].disaster?.kind==='旱灾');
  if(drought&&ready('drought',6)){
   const p=g.provinces[drought.id];
   return card('drought-'+year,'旱情 · '+drought.name+'减产告急','旱魃肆虐，地方奏请减税免役或跨区调粮接济。',
-   choice('remit','免税安民','本季该省免征（税级设为0），民心+6。',{},()=>{p.tax=0;morale(p,6);}),
-   choice('cart','官府调运救荒','耗25金25物资自邻近集散转运24粮至当地。',{gold:25,goods:25},()=>{p.food+=24;morale(p,2);}));
+   choice('remit','免税安民休养','本季该省免征（民心+10），颁4季「轻徭救旱」（人口成长+0.4%/季、税率-10%）。',{},()=>{p.tax=0;morale(p,10);addEdict(n,{id:'edict-drought',label:'轻徭救旱',remaining:4,popGrowthPct:0.004,taxPct:-0.1});}),
+   choice('cart','官府调运救荒','耗25金25物资自邻近集散转运40粮至当地、民心+4。',{gold:25,goods:25},()=>{p.food+=40;morale(p,4);}));
  }
  const frontier=own.find(r=>r.neighbors.some(v=>atWar(g,g.player,g.world.regions[v].owner))&&(g.provinces[r.id].buildings.fort??0)<3);
  if(frontier&&ready('frontier',6)){
   const fp=g.provinces[frontier.id];
   return card('frontier-'+year,'边警 · '+frontier.name+'前线吃紧','敌军逼近边地，前线将领与守吏请示增兵或修筑关城。',
-   choice('fortify','拨料筑关固守','耗35物资在'+frontier.name+'增筑1级关城，当地民心+3。',{goods:35},()=>{fp.buildings.fort=Math.min(3,(fp.buildings.fort??0)+1);morale(fp,3);}),
-   choice('levy','重赏募兵驰援','拨45金于当地募壮丁35人入伍（不耗物资）。',{gold:45},()=>{const a=n.armies.find(x=>x.region===frontier.id)||n.armies[0];if(a)a.troops+=35;else n.armies.push({id:n.nextArmy++,region:frontier.id,troops:35,target:null,defending:true});}));
+   choice('fortify','拨料筑关固守','耗35物资在'+frontier.name+'增筑1级关城、民心+6，全境4季战力+6%。',{goods:35},()=>{fp.buildings.fort=Math.min(3,(fp.buildings.fort??0)+1);morale(fp,6);addEdict(n,{id:'edict-frontier',label:'筑城备边',remaining:4,combatPct:0.06});}),
+   choice('levy','重赏募兵驰援','拨45金于当地募壮丁55人入伍（抽丁25人口、不耗物资）。',{gold:45},()=>{const a=n.armies.find(x=>x.region===frontier.id)||n.armies[0];if(a)a.troops+=55;else n.armies.push({id:n.nextArmy++,region:frontier.id,troops:55,target:null,defending:true});fp.population=Math.max(200,fp.population-25);}));
  }
+ if(year!==3&&year%2!==0)return null;
  const retentionTarget=year>=6?own.find(r=>!g.provinces[r.id].retainedTax&&r.neighbors.some(v=>g.world.regions[v].owner!==g.player)&&n.armies.some(a=>a.region===r.id&&a.troops>0)):undefined;
  if(retentionTarget&&ready('retention',12)){
   return {
@@ -296,54 +299,96 @@ function audience(g:Game):Decision|null{
  }
  if((g.wars??[]).some(w=>w.a===g.player||w.b===g.player)&&n.goods>=50&&ready('warlog',6)){
   return card('warlog-'+year,'军需 · 兵甲整备','战事方殷，兵部议请动用库存物资精造军械或折变充饷。',
-   choice('arm','精造军械充实主力','耗50物资，主力军团增补30名整编精兵，研究+4。',{goods:50},()=>{const a=n.armies.slice().sort((x,y)=>y.troops-x.troops)[0];if(a)a.troops+=30;n.research+=4;}),
-   choice('sell','军械折价变现','耗40物资换取55金充作军饷。',{goods:40},()=>{n.gold+=55;}));
+   choice('arm','精造军械充实主力','耗50物资，主力军团增补50名精兵、研究+8，全军4季战力+8%。',{goods:50},()=>{const a=n.armies.slice().sort((x,y)=>y.troops-x.troops)[0];if(a)a.troops+=50;n.research+=8;addEdict(n,{id:'edict-warlog',label:'精造锐器',remaining:4,combatPct:0.08});}),
+   choice('sell','军械折价变现','耗40物资换取85金充作军饷，4季税入+10%。',{goods:40},()=>{n.gold+=85;addEdict(n,{id:'edict-warlog',label:'商筹军饷',remaining:4,taxPct:0.1});}));
  }
  if(n.goods>=Math.max(120,own.length*20)&&ready('surplus',9)){
   const target=own.find(r=>(g.provinces[r.id].buildings.post??0)<3)??own[0];
   return card('surplus-'+year,'工部 · 库藏充盈建置','官库物资充沛，工部建言沿驿路兴建驿站或外销生财。',
-   choice('post','兴建驿站通漕','耗70物资于'+target.name+'增筑1级驿站，并获15金商税。',{goods:70},()=>{const p=g.provinces[target.id];p.buildings.post=Math.min(3,(p.buildings.post??0)+1);n.gold+=15;}),
-   choice('export','整批平价出清','耗80物资换取95金入国库。',{goods:80},()=>{n.gold+=95;}));
+   choice('post','兴建驿站通漕','耗70物资于'+target.name+'增筑1级驿站，并获30金商税、当地民心+5。',{goods:70},()=>{const p=g.provinces[target.id];p.buildings.post=Math.min(3,(p.buildings.post??0)+1);n.gold+=30;morale(p,5);}),
+   choice('export','整批平价出清','耗80物资换取140金入国库。',{goods:80},()=>{n.gold+=140;}));
  }
  const ally=g.treaties.find(t=>t.kind==='alliance'&&(t.a===g.player||t.b===g.player));
  if(ally&&ready('alliance',9)){
   const aid=ally.a===g.player?ally.b:ally.a,aname=g.world.countries[aid].name;
   return card('alliance-'+year,'盟约 · '+aname+'遣使会商','盟国使者来议边备与互市细则。',
-   choice('aid','赠物固盟','赠35物资予'+aname+'，双方关系+10、本国信誉+3。',{goods:35},()=>{g.nations[aid].goods+=35;relations(10,aid);n.reputation=Math.min(100,reputation(n)+3);}),
-   choice('pact','互核商册','研究+6、国库得20金，双方关系保持平稳。',{},()=>{n.research+=6;n.gold+=20;}));
+   choice('aid','赠物固盟','赠35物资予'+aname+'，双方关系+12、本国信誉+5。',{goods:35},()=>{g.nations[aid].goods+=35;relations(12,aid);n.reputation=Math.min(100,reputation(n)+5);}),
+   choice('pact','互核商册','研究+10、国库得45金，颁4季「盟市互通」（税入+8%）。',{},()=>{n.research+=10;n.gold+=45;addEdict(n,{id:'edict-ally',label:'盟市互通',remaining:4,taxPct:0.08});}));
+ }
+ if(n.shortage===0&&ready('harvestboom',12)){
+  return card('harvestboom-'+year,'丰年 · 天下岁熟请定策','各地仓廪充实、风调雨顺，户曹请旨决定将丰年红利留于民间或折银充实国库。',
+   choice('tax_cut','减赋藏富于民','颁4季「轻徭休养」：人口成长+0.8%/季、全境民心+3/季、税入暂降15%。',{},()=>{
+    addEdict(n,{id:'edict-boom',label:'轻徭休养（丰年国诏）',remaining:4,popGrowthPct:0.008,moraleDelta:3,taxPct:-0.15});
+    addChronicle(g,'policy','丰年减赋休养','颁「轻徭休养」国诏四季，藏富于民、滋养丁口。',[]);
+   }),
+   choice('surtax','加征折银充库','立征110金、45粮充实国库，并颁4季「加派充饷」（税入+20%、民心-2/季）。',{},()=>{
+    n.gold+=110;n.grain+=45;
+    addEdict(n,{id:'edict-boom',label:'加派充饷（丰年加征）',remaining:4,taxPct:0.20,moraleDelta:-2});
+    addChronicle(g,'policy','丰年加派充饷','趁岁熟折征 110 金、45 粮充实中枢。',[]);
+   }));
+ }
+ if(year>=6&&ready('reform',14)){
+  return card('reform-'+year,'大议 · 变法图强或循旧安民','朝堂之上革新派力陈旧制税薄兵弱，守旧派则虑急法伤民；此决将影响此后六季国运。',
+   choice('enact','推行变法新政','耗50金，全境现时民心-6；颁6季「变法图强」：税入+18%、全军战力+10%、研究+3/季。',{gold:50},()=>{
+    for(const r of own)morale(g.provinces[r.id],-6);
+    addEdict(n,{id:'edict-reform',label:'变法图强（六年新政）',remaining:6,taxPct:0.18,combatPct:0.10,researchBonus:3});
+    addChronicle(g,'policy','诏行变法新政','不顾浮议推行新法四季半以上，增税强军励学。',[]);
+   }),
+   choice('conserve','循旧礼制安民','免耗国帑，全境即刻民心+6、各省增口+35、本国信誉+5。',{},()=>{
+    for(const r of own){morale(g.provinces[r.id],6);g.provinces[r.id].population=Math.min(12000,g.provinces[r.id].population+35);}
+    n.reputation=Math.min(100,reputation(n)+5);
+    addChronicle(g,'policy','守成安民抚众','恪守成宪宽抚郡县，四境丁口日繁。',[]);
+   }));
+ }
+ if(((g.wars??[]).some(w=>w.a===g.player||w.b===g.player)||own.some(r=>g.provinces[r.id].morale<62))&&ready('plague',12)){
+  const plagueTarget=own.slice().sort((a,b)=>g.provinces[a.id].morale-g.provinces[b.id].morale)[0];
+  if(plagueTarget){
+   const pr=g.provinces[plagueTarget.id];
+   return card('plague-'+year,'急变 · '+plagueTarget.name+'疫疠蔓延',plagueTarget.name+'一带军民疲敝、时疫流播，有司请定重金施药或断关自保。',
+    choice('relief_med','开仓施药大赈','耗60金50粮，'+plagueTarget.name+'及相邻己郡民心+8、信誉+4。',{gold:60,grain:50},()=>{
+     morale(pr,8);
+     for(const nb of plagueTarget.neighbors)if(g.world.regions[nb].owner===g.player)morale(g.provinces[nb],8);
+     n.reputation=Math.min(100,reputation(n)+4);
+     addChronicle(g,'mandate',plagueTarget.name+'施药赈疫','拨重帑粮药平息'+plagueTarget.name+'疫疠。',[plagueTarget.id]);
+    }),
+    choice('lockdown','封城隔绝自保','不耗财粮，'+plagueTarget.name+'人口损120、民心骤降14，勉强阻断外传。',{},()=>{
+     pr.population=Math.max(80,pr.population-120);morale(pr,-14);
+     addChronicle(g,'mandate',plagueTarget.name+'封城绝疫','严封'+plagueTarget.name+'城关，丁口折损而保余郡。',[plagueTarget.id]);
+    }));
+  }
  }
  const port=own.find(r=>r.port);
  if(port&&ready('port',9)){
   return card('port-'+year,'海埠 · '+port.name+'市舶章程','海港商船日增，市舶司请定税则与护航章程。',
-   choice('low','薄税招徕商舶','免收额外税，获研究+5及18物资，民心+3。',{},()=>{n.research+=5;n.goods+=18;morale(g.provinces[port.id],3);}),
-   choice('tax','征关充实盐铁','征得48金与12粮，当地民心−2。',{},()=>{n.gold+=48;n.grain+=12;morale(g.provinces[port.id],-2);}));
+   choice('low','薄税招徕商舶','免收额外税，获研究+10及32物资，当地民心+6。',{},()=>{n.research+=10;n.goods+=32;morale(g.provinces[port.id],6);}),
+   choice('tax','征关充实盐铁','征得85金与25粮，当地民心−4。',{},()=>{n.gold+=85;n.grain+=25;morale(g.provinces[port.id],-4);}));
  }
  const local=n.talents.find(t=>t.role==='idle'&&t.skill<5);
  if(local&&ready('academy',9))return card('academy-'+year,'学府 · 新编乡牒',local.name+'整理出一册地方舆图，学官希望派其出访采风。',
-  choice('study','资助访学','拨20金，'+local.name+'才干+1。',{gold:20},()=>{local.skill++;}),
-  choice('archive','收入官藏','研究+6，保留差旅费。',{},()=>{n.research+=6;}));
- const phase=Math.floor(year/3)%6;
+  choice('study','资助访学','拨20金，'+local.name+'才干+1并录履历。',{gold:20},()=>{local.skill++;(local.deeds??=[]).push(`第${g.turn}季：奉诏访学进才`);}),
+  choice('archive','收入官藏','研究+12，保留差旅费。',{},()=>{n.research+=12;}));
+ const phase=Math.floor(year/2)%6;
  if(phase===1&&foreign&&ready('embassy',6))return card('embassy-'+year,'外交 · 邻国的修聘',name+'遣使请求互通边情。',
-  choice('host','以礼接使','支付12金，双方关系+8。',{gold:12},()=>{foreign.gold+=12;relations(8);}),
-  choice('delay','暂缓修聘','挡回使团，关系−2，研究+2。',{},()=>{relations(-2);n.research+=2;}));
+  choice('host','以礼接使','支付15金，双方关系+12。',{gold:15},()=>{foreign.gold+=15;relations(12);}),
+  choice('delay','暂缓修聘','挡回使团，关系−3，研究+5。',{},()=>{relations(-3);n.research+=5;}));
  if(phase===2&&ready('granary',9))return card('granary-'+year,'仓政 · 常平籴粜','户曹呈上都城粮仓修缮与保甲清查两份议案。',
-  choice('expand','修缮首府仓廪','耗30金20物资，首府粮仓升1级（上限3）。',{gold:30,goods:20},()=>{cityP.buildings.warehouse=Math.min(3,cityP.buildings.warehouse+1);}),
-  choice('census','清查户籍增丁','耗15粮犒吏，首府人口+45、研究+3。',{grain:15},()=>{cityP.population+=45;n.research+=3;}));
+  choice('expand','修缮首府仓廪','耗30金20物资，首府粮仓升1级（上限3）并增30粮。',{gold:30,goods:20},()=>{cityP.buildings.warehouse=Math.min(3,cityP.buildings.warehouse+1);cityP.food+=30;}),
+  choice('census','清查户籍增丁','耗20粮犒吏，首府人口+110、研究+6。',{grain:20},()=>{cityP.population=Math.min(12000,cityP.population+110);n.research+=6;}));
  if(phase===3&&own.some(r=>r.river)&&ready('river',9)){
   const rv=own.find(r=>r.river)!;
   return card('river-'+year,'水利 · '+rv.name+'清淤疏浚','沿岸河道泥沙淤积，水官建议趁水落清淤或改兴陆驿。',
-   choice('dredge','征料疏浚河道','耗30物资，'+rv.name+'存粮+22、民心+3。',{goods:30},()=>{g.provinces[rv.id].food+=22;morale(g.provinces[rv.id],3);}),
-   choice('road','改整陆路商途','耗20金，国库研究+6、国仓物资+15。',{gold:20},()=>{n.research+=6;n.goods+=15;}));
+   choice('dredge','征料疏浚河道','耗30物资，'+rv.name+'存粮+40、民心+6。',{goods:30},()=>{g.provinces[rv.id].food+=40;morale(g.provinces[rv.id],6);}),
+   choice('road','改整陆路商途','耗20金，研究+10、国仓物资+30。',{gold:20},()=>{n.research+=10;n.goods+=30;}));
  }
  if(phase===4&&n.armies.length&&ready('veteran',9))return card('veteran-'+year,'军制 · 屯田还是扩营','兵部呈报老卒安置与前线补员两案。',
-  choice('tuntian','拨田军屯','耗25物资，全国增粮35、主力兵民心安稳。',{goods:25},()=>{n.grain+=35;morale(cityP,3);}),
-  choice('drill','合营操练','耗30金，主力军团增补25人、研究+3。',{gold:30},()=>{const a=n.armies[0];if(a)a.troops+=25;n.research+=3;}));
+  choice('tuntian','拨田军屯','耗25物资，全国增粮60、4季驻粮受「军屯休养」庇护、民心+5。',{goods:25},()=>{n.grain+=60;morale(cityP,5);addEdict(n,{id:'edict-tuntian-ev',label:'兵农兼济',remaining:4,harvestPct:0.08});}),
+  choice('drill','合营操练','耗30金，主力军团增补45人、研究+6、4季战力+5%。',{gold:30},()=>{const a=n.armies[0];if(a)a.troops+=45;n.research+=6;addEdict(n,{id:'edict-drill-ev',label:'大阅演武',remaining:4,combatPct:0.05});}));
  if(phase===5&&n.talents.length<8&&ready('recommend',12))return card('recommend-'+year,'举贤 · 乡举里选','郡县保举贤能，或留财赏赐在职有功之臣。',
-  choice('hire','礼聘贤能','耗40金，育才学席进度直接+4（若无学席则研究+12）。',{gold:40},()=>{if(n.schooling)n.schooling.progress+=4;else n.research+=12;}),
-  choice('reward','赏励现职群吏','耗20物资，首府与各处民心+3、信誉+2。',{goods:20},()=>{morale(cityP,3);n.reputation=Math.min(100,reputation(n)+2);}));
+  choice('hire','礼聘贤能','耗40金，育才学席进度直接+6（若无学席则研究+18）。',{gold:40},()=>{if(n.schooling)n.schooling.progress+=6;else n.research+=18;}),
+  choice('reward','赏励现职群吏','耗20物资，全境民心+5、信誉+4。',{goods:20},()=>{for(const r of own)morale(g.provinces[r.id],5);n.reputation=Math.min(100,reputation(n)+4);}));
  return card('market-'+year,'市署 · 粮商议价',n.shortage?'地方口粮告罄，仓吏请求赈给。':'粮商在都城呈递账目，建议趁本季备荒。',
-  choice('release','拨粮平粜','国库拨25粮至首府，民心+5。',{grain:25},()=>{g.provinces[capital].food+=25;morale(g.provinces[capital],5);}),
-  choice('survey','命市吏核价','研究+4，保留粮仓。',{},()=>{n.research+=4;}));
+  choice('release','拨粮平粜','国库拨35粮至首府，当地存粮+45、民心+8。',{grain:35},()=>{g.provinces[capital].food+=45;morale(g.provinces[capital],8);}),
+  choice('survey','命市吏核价','研究+8，国库增收30金。',{},()=>{n.research+=8;n.gold+=30;}));
 }
 export function currentDecision(g:Game){
  const card=audience(g);if(!card)return null;

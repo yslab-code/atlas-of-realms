@@ -24,10 +24,16 @@ export interface Army {
   originRegion?:number;parentArmy?:number;dispatchedTurn?:number;movedSteps?:number;sieging?:number;
 }
 export interface NationPolicies {
-  military?:'standard'|'rotation';
+  military?:'standard'|'rotation'|'conscription';
   recruit?:'recommend'|'exam'|'merit';
-  trade?:'open'|'grain_floor';
-  frontier?:'direct'|'jimi';
+  trade?:'open'|'grain_floor'|'mercantile';
+  frontier?:'direct'|'jimi'|'tuntian';
+}
+export interface NationalEdict {
+  id:string;label:string;remaining:number;
+  harvestPct?:number;taxPct?:number;moraleDelta?:number;
+  popGrowthPct?:number;combatPct?:number;researchBonus?:number;
+  recruitDiscountPct?:number;
 }
 export interface Nation {
   gold:number;grain:number;goods:number;research:number;tax:number;areaTaxes?:Record<number,number>;
@@ -41,6 +47,7 @@ export interface Nation {
   policies?:NationPolicies;
   techInspire?:number[];
   studyingTalent?:{talentId:number;progress:number}|null;
+  edicts?:NationalEdict[];
 }
 export interface CityDeeds {
   stableHistory:number[];
@@ -173,7 +180,7 @@ export type Action =
   | {type:'modifier';enabled:boolean} | {type:'edit';resource:Resource;value:number}
   | {type:'answer';offer:number;accept:boolean};
 export const provinceStanceNames:Record<ProvinceStance,string> = {
-  normal:'常业',agri:'劝农（减1物增产6%）',workshop:'官作（2余粮换3物）',reserve:'备荒（高留底线）'
+  normal:'常业',agri:'劝农（+18%产粮+人口，减1物减2成税）',workshop:'官作（余粮2:4炼物资，最高+16物）',reserve:'备荒（+40仓容减灾25%，减1成税）'
 };
 export const treatyNames:Record<Pact,string> = {
   truce:'停战',passage:'通行',trade:'通商',alliance:'结盟',peace:'和谈',marriage:'和亲',coalition:'合纵',vassal:'附庸'
@@ -324,12 +331,36 @@ export function isGame(x:unknown):x is Game {
  return g.nations.every(n=>n&&(n.reputation===undefined||int(n.reputation,0,100))&&resources.every(r=>Number.isFinite(n[r]))&&Array.isArray(n.armies)&&Array.isArray(n.tech)&&Array.isArray(n.talents)&&Array.isArray(n.relations)&&!!n.budgets
  &&(n.leader===undefined||(typeof n.leader==='object'&&n.leader!==null&&typeof n.leader.name==='string'))
  &&(n.giftCooldowns===undefined||(n.giftCooldowns!==null&&typeof n.giftCooldowns==='object'&&!Array.isArray(n.giftCooldowns)&&Object.entries(n.giftCooldowns).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,Number.MAX_SAFE_INTEGER))))
+ &&(n.edicts===undefined||(Array.isArray(n.edicts)&&n.edicts.every(e=>e&&typeof e.id==='string'&&typeof e.label==='string'&&int(e.remaining,0,100))))
  &&(n.areaTaxes===undefined||n.areaTaxes!==null&&typeof n.areaTaxes==='object'&&!Array.isArray(n.areaTaxes)&&Object.entries(n.areaTaxes).every(([k,v])=>/^\d+$/.test(k)&&int(v,0,3))))
  &&g.provinces.every(p=>p&&Number.isFinite(p.population)&&Number.isFinite(p.food)&&!!p.buildings)
  &&g.world.regions.every((r,i)=>r&&r.id===i&&int(r.owner,0,g.nations.length-1)&&Array.isArray(r.neighbors)&&r.neighbors.every(v=>int(v,0,g.provinces.length-1)));
 }
 export function hasPact(g:Game,a:number,b:number,kinds:Pact[]){
  return a===b||g.treaties.some(t=>((t.a===a&&t.b===b)||(t.a===b&&t.b===a))&&(kinds.includes(t.kind)||(t.kind==='vassal'&&(kinds.includes('passage')||kinds.includes('trade')))));
+}
+export function addEdict(n:Nation,edict:NationalEdict){
+ const clean:NationalEdict={id:edict.id,label:edict.label,remaining:Math.max(1,Math.round(edict.remaining))};
+ if(edict.harvestPct)clean.harvestPct=edict.harvestPct;
+ if(edict.taxPct)clean.taxPct=edict.taxPct;
+ if(edict.moraleDelta)clean.moraleDelta=edict.moraleDelta;
+ if(edict.popGrowthPct)clean.popGrowthPct=edict.popGrowthPct;
+ if(edict.combatPct)clean.combatPct=edict.combatPct;
+ if(edict.researchBonus)clean.researchBonus=edict.researchBonus;
+ if(edict.recruitDiscountPct)clean.recruitDiscountPct=edict.recruitDiscountPct;
+ const list=(n.edicts??=[]).filter(e=>e.id!==clean.id);
+ list.push(clean);
+ n.edicts=list;
+}
+export function edictSum(n?:Nation){
+ let harvestPct=0,taxPct=0,moraleDelta=0,popGrowthPct=0,combatPct=0,researchBonus=0,recruitDiscountPct=0;
+ for(const e of n?.edicts??[]){
+  if(e.remaining<=0)continue;
+  harvestPct+=e.harvestPct??0;taxPct+=e.taxPct??0;moraleDelta+=e.moraleDelta??0;
+  popGrowthPct+=e.popGrowthPct??0;combatPct+=e.combatPct??0;
+  researchBonus+=e.researchBonus??0;recruitDiscountPct+=e.recruitDiscountPct??0;
+ }
+ return {harvestPct,taxPct,moraleDelta,popGrowthPct,combatPct,researchBonus,recruitDiscountPct};
 }
 export function cityTierName(g:Game,region:number){
  const p=g.provinces[region],owner=g.world.regions[region]?.owner??-1,tier=Math.max(0,Math.min(6,p?.cityTier??0));
@@ -627,11 +658,16 @@ export function march(g:Game,actor:number,army:Army,target:number){
  return path(g,army.region,target,id=>id===target||hasPact(g,actor,g.world.regions[id].owner,['passage','alliance']));
 }
 function ration(n:Nation,a:Army,power=rolePower(n,'general',a.id)){return Math.max(1,Math.ceil(a.troops/(12+n.tech[2]+power)));}
-const standingRation=(a:Army,n:Nation)=>Math.ceil(a.troops/((n.tech[2]>=6?56:42)*(n.policies?.military==='rotation'?1.25:1)));
+const standingRation=(a:Army,n:Nation)=>{
+ const base=n.tech[2]>=6?56:42;
+ const milMult=n.policies?.military==='rotation'?1.54:n.policies?.military==='conscription'?0.83:1;
+ const fronMult=n.policies?.frontier==='tuntian'&&a.target===null?1.33:1;
+ return Math.ceil(a.troops/(base*milMult*fronMult));
+};
 export function budgetCost(g:Game,actor:number,b=g.nations[actor].budgets,landCount=g.world.regions.filter(r=>r.owner===actor).length){
  return landCount*(b.army+b.water+b.education);
 }
-const baseResearch=(n:Nation,funded:boolean,schools:number)=>1+(funded?n.budgets.education:0)+Math.min(6,schools);
+const baseResearch=(n:Nation,funded:boolean,schools:number)=>1+(funded?n.budgets.education:0)+Math.min(6,schools)+(n.policies?.recruit==='exam'&&funded?2:0)+edictSum(n).researchBonus;
 function scholarEffect(g:Game,actor:number,candidate:Talent){
  const n=g.nations[actor];
  const schools=g.world.regions.reduce((sum,r)=>sum+(r.owner===actor?g.provinces[r.id].buildings.school:0),0);
@@ -747,12 +783,17 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   return ok('经 '+route.length+' 区调粮 '+a.amount+' 至'+g.world.regions[a.to].name+'，运费 '+fee+' 金（'+route.map(i=>g.world.regions[i].name).join(' → ')+'）');}
  case 'recruit':{
   if(!owned(a.region)||!int(a.amount,1,10000))return no('无效的征募地点或人数');
-  const p=g.provinces[a.region],goodsNeed=Math.ceil(a.amount/(personality(g,actor)==='扩张'?5:4));
-  const barracks=p.buildings.barracks??0,goldNeed=Math.max(1,Math.ceil(a.amount*(1-0.08*barracks)));
+  const p=g.provinces[a.region],edDisc=edictSum(n).recruitDiscountPct;
+  const polDisc=(n.policies?.military==='conscription'?0.25:0)+edDisc;
+  const discount=Math.min(0.45,polDisc);
+  const rotGoods=n.policies?.military==='rotation'?1.2:1;
+  const baseGoods=Math.ceil(a.amount/(personality(g,actor)==='扩张'?5:4)*rotGoods);
+  const goodsNeed=Math.max(1,Math.ceil(baseGoods*(1-discount)));
+  const barracks=p.buildings.barracks??0,goldNeed=Math.max(1,Math.ceil(a.amount*(1-Math.min(0.6,0.08*barracks+discount))));
   if(p.population-a.amount<200||n.gold<goldNeed||n.goods<goodsNeed)return no('征募需要 '+goldNeed+' 金、'+goodsNeed+' 物资，并至少保留 200 平民');
   if(apply){p.population-=a.amount;n.gold-=goldNeed;n.goods-=goodsNeed;
    const army=n.armies.find(v=>v.region===a.region&&v.target===null);if(army)army.troops+=a.amount;else n.armies.push({id:n.nextArmy++,region:a.region,troops:a.amount,target:null,defending:true});}
-  return ok('征募 '+a.amount+' 人，等量人口转入军队（耗 '+goldNeed+' 金'+(barracks?`〔兵营减费 ${barracks*8}%〕`:'')+'、'+goodsNeed+' 物资）');}
+  return ok('征募 '+a.amount+' 人，等量人口转入军队（耗 '+goldNeed+' 金'+(barracks?`〔兵营减费 ${barracks*8}%〕`:'')+(discount>0?`〔军制/诏令省费 ${Math.round(discount*100)}%〕`:'')+'、'+goodsNeed+' 物资）');}
  case 'merge':{
   const lead=n.armies.find(v=>v.id===a.army);
   if(!lead||lead.target!==null)return no('请选择驻留的主军团');
@@ -903,8 +944,8 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   const p=g.provinces[a.region],r=g.world.regions[a.region];
   if((g.mandates??[]).some(m=>m.status==='active'&&m.kind==='tax_remission'&&m.regionId===a.region))return no(r.name+'已在灾区缓征期内');
   const currentTax=effectiveTax(g,a.region);
-  const previewBefore=inlandRevenue(g,actor,p.population,p.morale,currentTax,p.buildings.market,n,rolePower(n,'governor',a.region),p.buildings.post??0);
-  const previewZero=inlandRevenue(g,actor,p.population,p.morale,0,p.buildings.market,n,rolePower(n,'governor',a.region),p.buildings.post??0);
+  const previewBefore=inlandRevenue(g,actor,p.population,p.morale,currentTax,p.buildings.market,n,rolePower(n,'governor',a.region),p.buildings.post??0,inspectorPower(n,r.macro),a.region);
+  const previewZero=inlandRevenue(g,actor,p.population,p.morale,0,p.buildings.market,n,rolePower(n,'governor',a.region),p.buildings.post??0,inspectorPower(n,r.macro),a.region);
   const lossPerSeason=Math.max(0,previewBefore-previewZero);
   if(apply){
    const savedTax=p.tax;
@@ -919,18 +960,21 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   }
   return ok(`${r.name}试行缓征 ${seasonsCount} 季，预计本季减收 ${lossPerSeason} 金，期满自动恢复原税例`);}
  case 'setPolicy':{
-  const valid:Record<string,string[]>={military:['standard','rotation'],recruit:['recommend','exam','merit'],trade:['open','grain_floor'],frontier:['direct','jimi']};
+  const valid:Record<string,string[]>={military:['standard','rotation','conscription'],recruit:['recommend','exam','merit'],trade:['open','grain_floor','mercantile'],frontier:['direct','jimi','tuntian']};
   if(!valid[a.category]?.includes(a.value))return no('无效的国策选项');
   const desc:Record<string,string>={
    standard:'常备募兵：沿用标准军制',
-   rotation:'边镇轮戍：常备驻军驻粮降 20%，首次越境进攻另需 +1 季备粮',
+   rotation:'府兵轮戍：驻粮大降 35%，人口自然成长加快，募兵耗物增 20%',
+   conscription:'全民征兵：募兵金/物耗减 25%、军团战力 +8%，但常备驻粮 +20%、民心 -1/季',
    recommend:'荐举：沿用基础育才进度',
-   exam:'科举定向：每季额外支出 4 金礼部经费，在读学席及进修速度 +1',
-   merit:'军功拔擢：每次野战或守城胜绩使在读学席进度 +2',
+   exam:'科举定向：每季支出 4 金礼部经费，研究 +2/季，在读学席及进修 +2/季',
+   merit:'军功拔擢：全军战力 +4%，每次战斗胜绩令学席 +3、研究 +4',
    open:'自由通商：不设国仓出口底线',
-   grain_floor:'限粮出口：国粮低于 120 时暂停新签售粮约及旧约售粮交割',
+   grain_floor:'保粮底线：各省仓容 +25，国粮 < 120 暂停外销粮约与交割',
+   mercantile:'重商兴利：商市每级额外 +2 金、运费 -35%，惟农产基数 -6%',
    direct:'中央直辖：边地按常例 12 季留税半额',
-   jimi:'羁縻抚边：边疆留税延至 20 季、地方留六成税入且民心与反策反增强',
+   jimi:'羁縻安边：留税延至 20 季、地方留六成税入、民心 +2 与防策反 +12',
+   tuntian:'边疆军屯：20 人以上驻军省农产 +15% 且驻粮降 25%，惟市税略减',
   };
   if(apply){
    const pol=(n.policies??={});
@@ -954,7 +998,7 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
     else g.provinces[rid].stance=a.stance;
    }
   }
-  const extra=a.stance==='agri'&&ids.length===1?`（预计本季减 1 物资，换收成 +6%${foodBudget(g,ids[0],n,n.gold>=budgetCost(g,actor)).harvest<17?'〔当前基数偏低，本季增粮不足 1〕':''}）`:'';
+  const extra=a.stance==='agri'&&ids.length===1?`（预计本季减 1 物资，换收成 +18% 与人口繁盛，税入八成）`:'';
   return ok(`已将 ${ids.length} 处省区地方方针设为「${provinceStanceNames[a.stance]}」${extra}`);}
  case 'frontierRetention':{
   if(!owned(a.region))return no('请选择本国边区');
@@ -1399,7 +1443,8 @@ function tradeFreight(g:Game,buyer:number,route:number[]){
  if(level>=5)return 0;
  const distance=Math.max(0,route.length-1-(level>=1?5:3));
  const bySea=level>=4&&route.some((v,i)=>i>0&&g.world.seaLanes.some(([a,b])=>(route[i-1]===a&&v===b)||(route[i-1]===b&&v===a)));
- return Math.max(0,Math.ceil(distance/3)-Number(bySea));
+ const base=Math.max(0,Math.ceil(distance/3)-Number(bySea));
+ return g.nations[buyer].policies?.trade==='mercantile'?Math.floor(base*0.65):base;
 }
 function settleTrade(g:Game,t:Trade,commerceBonusPaid?:Set<number>){
  let alliedGrain=0;
@@ -1450,8 +1495,9 @@ export function fieldStrength(g:Game,id:number,a:Army,defending:boolean,stock:nu
  const funded=g.nations[id].gold>=budgetCost(g,id);
  const gear=a.troops>0&&n.goods>=Math.ceil(a.troops/60)?.05:0;
  const trait=personality(g,id)==='扩张'?.03:0;
+ const polCombat=(n.policies?.military==='conscription'?.08:0)+(n.policies?.recruit==='merit'?.04:0)+edictSum(n).combatPct;
  const drill=1+.05*(n.tech[2]+gPow)+(funded ? .025*n.budgets.army : 0)+gear+trait;
- return a.troops*drill*supply*(territorial?1.15+(n.tech[2]>=3?.10:0)+fort*.08:1);
+ return a.troops*drill*Math.max(0.5,1+polCombat)*supply*(territorial?1.15+(n.tech[2]>=3?.10:0)+fort*.08:1);
 }
 export function evacuateStrandedArmies(g:Game,a?:number,b?:number){
  const ids=a!==undefined&&b!==undefined?[a,b]:g.nations.map((_,i)=>i);
@@ -1586,7 +1632,11 @@ function armies(g:Game,id:number){
   g.warBattles=g.warBattles.filter(wb=>wb.turn>=g.turn-8);
   const winnerNation=won?n:defense;
   if(winnerNation.tech[2]<6)(winnerNation.techInspire??=[0,0,0,0])[2]=1;
-  if(winnerNation.policies?.recruit==='merit'&&winnerNation.schooling)winnerNation.schooling.progress+=2;
+  if(winnerNation.policies?.recruit==='merit'){
+   if(winnerNation.schooling)winnerNation.schooling.progress+=3;
+   if(winnerNation.studyingTalent)winnerNation.studyingTalent.progress+=3;
+   winnerNation.research+=4;
+  }
   if(won){
    a.region=next;r.owner=id;g.provinces[next].tax=-1;g.provinces[next].retainedTax=false;
    delete g.provinces[next].cityUpgrade;delete g.provinces[next].siegeDamage;delete g.provinces[next].stance;
@@ -1622,13 +1672,17 @@ export function effectiveTax(g:Game,region:number){
 function foodBudget(g:Game,region:number,n:Nation,funded:boolean){
  const p=g.provinces[region],r=g.world.regions[region],tax=effectiveTax(g,region);
  const governor=rolePower(n,'governor',region),farm=n.tech[0],water=n.tech[1],river=r.river||r.terrain==='河谷';
- const intensity=p.disaster?Math.max(.12,1-(funded?n.budgets.water:0)*.08-(p.disaster.kind==='洪水'?p.buildings.levee*.19:0)-water*.035)*(river&&water>=6?.7:1):0;
+ const stanceDis=p.stance==='reserve'?.75:1;
+ const intensity=p.disaster?Math.max(.12,1-(funded?n.budgets.water:0)*.08-(p.disaster.kind==='洪水'?p.buildings.levee*.19:0)-water*.035)*(river&&water>=6?.7:1)*stanceDis:0;
  const soil=r.terrain==='河谷'?1.18:r.terrain==='山地'?.9:1.04;
  const season=(g.turn-1)%4;
  const traitFarm=personality(g,r.owner)==='守成'?.04:0;
  const inspBonus=inspectorPower(n,r.macro)>0?.03:0;
- const stanceFarm=p.stance==='agri'&&(p.buildings.farm??0)>=1?.06:0;
- const improvement=(1+traitFarm+inspBonus+stanceFarm+farm*.07+governor*.05+(p.buildings.farm??0)*.08+(farm>=3&&(r.terrain==='平原'||r.terrain==='河谷')?.08:0)+(farm>=5&&season===2?.12:0)+(water>=5&&river&&p.buildings.levee?.10:0));
+ const stanceFarm=p.stance==='agri'&&(p.buildings.farm??0)>=1?.18:0;
+ const tuntianBonus=n.policies?.frontier==='tuntian'&&n.armies.some(a=>a.region===region&&a.troops>=20)?.15:0;
+ const mercPenalty=n.policies?.trade==='mercantile'?-.06:0;
+ const edHarvest=edictSum(n).harvestPct;
+ const improvement=Math.max(0.5,1+traitFarm+inspBonus+stanceFarm+tuntianBonus+mercPenalty+edHarvest+farm*.07+governor*.05+(p.buildings.farm??0)*.08+(farm>=3&&(r.terrain==='平原'||r.terrain==='河谷')?.08:0)+(farm>=5&&season===2?.12:0)+(water>=5&&river&&p.buildings.levee?.10:0));
  const yieldLoss=p.disaster?.kind==='旱灾'?.65*(farm>=2?.8:1)*(water>=3&&river?.8:1):.25;
  const harvest=Math.floor(p.population/45*soil*[1.12,1.24,1.78,.37][season]*improvement*(1-yieldLoss*intensity));
  const garrison=p.extraRations?Math.min(p.extraRations,Math.ceil(n.armies.reduce((sum,a)=>sum+(a.region===region?a.troops:0),0)/5)):0;
@@ -1639,9 +1693,15 @@ export function provinceFood(g:Game,region:number,funded?:boolean){
  const id=g.world.regions[region].owner,n=g.nations[id];
  return foodBudget(g,region,n,funded??n.gold>=budgetCost(g,id));
 }
-function inlandRevenue(g:Game,id:number,population:number,morale:number,tax:number,market:number,n:Nation,governor:number,post=0,inspector=0){
+function inlandRevenue(g:Game,id:number,population:number,morale:number,tax:number,market:number,n:Nation,governor:number,post=0,inspector=0,region=-1){
  const merchant=personality(g,id)==='商贸'?market:0;
- return Math.floor(population*tax*(.0018+.000018*morale))+market*(1+n.tech[3])+merchant+post+(tax?governor+(inspector>0?1:0):0);
+ const mercExtra=n.policies?.trade==='mercantile'?market*2:0;
+ const tuntianDrag=region>=0&&n.policies?.frontier==='tuntian'&&n.armies.some(a=>a.region===region&&a.troops>=20)?-Math.min(market,1):0;
+ const base=Math.floor(population*tax*(.0018+.000024*morale))+market*(1+n.tech[3])+merchant+mercExtra+tuntianDrag+post+(tax?governor+(inspector>0?1:0):0);
+ const stance=region>=0?g.provinces[region]?.stance:undefined;
+ const stanceMult=stance==='agri'?.8:stance==='reserve'?.9:1;
+ const edTax=Math.max(0.4,1+edictSum(n).taxPct);
+ return Math.max(0,Math.round(base*stanceMult*edTax));
 }
 function projectProvince(g:Game,id:number,region:number,funded:boolean,reserve:number) {
  const n=g.nations[id],p=g.provinces[region],food=foodBudget(g,region,n,funded);
@@ -1650,22 +1710,54 @@ function projectProvince(g:Game,id:number,region:number,funded:boolean,reserve:n
  const aid=food.balance<0&&reserve>0&&n.tech[0]>=6&&supplyRoute(g,id,seat(g,id),region).length?
   Math.min(12,reserve,-food.balance):0;
  const stock=food.balance+aid,short=stock<0;
- const damaged=Math.ceil(intensity*(1-.1*governor)*p.population*.006);
- const population=limit(p.population+(short?Math.floor(stock*.7):p.morale>40?Math.ceil(p.population*.0009):0)-damaged,80,12000);
+ const ed=edictSum(n);
+ const damaged=Math.ceil(intensity*(1-.12*governor)*p.population*.012);
+ let popDelta=0;
+ if(short){
+  popDelta=Math.floor(stock*1.1);
+ }else if(p.morale>40){
+  const taxRate=tax===0?.010:tax===1?.0055:tax===2?.0025:-.0035;
+  const surplusBonus=stock>=Math.ceil(p.population/48)*2+20?.0025:0;
+  const moraleBonus=p.morale>=80?.0025:0;
+  const localBonus=(p.buildings.farm??0)*.0015+(p.stance==='agri'&&(p.buildings.farm??0)>=1?.0045:0)+((p.cityTier??0)>=4?.002:0)+governor*.0008+(n.policies?.military==='rotation'?.0025:0)+ed.popGrowthPct;
+  const rate=taxRate+surplusBonus+moraleBonus+localBonus;
+  popDelta=rate>=0?Math.max(1,Math.round(p.population*rate)):Math.min(-1,Math.round(p.population*rate));
+ }else if(p.morale<25){
+  popDelta=-Math.max(2,Math.round(p.population*.004));
+ }
+ const population=limit(p.population+popDelta-damaged,80,12000);
  const hasGarrison=p.retainedTax&&n.armies.some(a=>a.region===region&&a.troops>0);
- const jimiMorale=hasGarrison&&n.policies?.frontier==='jimi'?1:0;
- const morale=limit(p.morale+(short?-6:(tax>=3?-2:tax===0?2:1)+Number(governor>0)+Number(!!hasGarrison)+jimiMorale),0,100);
+ const jimiMorale=hasGarrison&&n.policies?.frontier==='jimi'?2:0;
+ const conscriptMorale=n.policies?.military==='conscription'?-1:0;
+ const taxMorale=tax===0?4:tax===1?1:tax===2?-1:-5;
+ const morale=limit(p.morale+(short?-10:taxMorale+Number(governor>0)+Number(!!hasGarrison)+jimiMorale+conscriptMorale+ed.moraleDelta),0,100);
  const post=p.buildings.post??0,traitCap=personality(g,id)==='守成'?15:0;
  const step=n.tech[0]>=4?90:70;
- const capacity=135+step*p.buildings.warehouse+8*n.tech[0]+25*post+traitCap;
+ const capacity=135+step*p.buildings.warehouse+8*n.tech[0]+25*post+traitCap+(n.policies?.trade==='grain_floor'?25:0)+(p.stance==='reserve'?40:0);
  const prevWhCap=p.buildings.warehouse>0?capacity-step:capacity;
- const rawTax=inlandRevenue(g,id,population,morale,tax,p.buildings.market,n,governor,post,insp);
+ const rawTax=inlandRevenue(g,id,population,morale,tax,p.buildings.market,n,governor,post,insp,region);
  const keepRate=n.policies?.frontier==='jimi'?0.4:0.5;
  const centralTax=p.retainedTax?Math.floor(rawTax*keepRate):rawTax;
- const retainedFood=p.retainedTax&&rawTax>centralTax?Math.min(6,Math.ceil((rawTax-centralTax)/2)):0;
+ const retCap=n.policies?.frontier==='jimi'?10:6;
+ const retainedFood=p.retainedTax&&rawTax>centralTax?Math.min(retCap,Math.ceil((rawTax-centralTax)/2)):0;
  const finalFood=limit(stock+retainedFood,0,capacity);
  const warehouseSaved=p.buildings.warehouse>0?Math.max(0,finalFood-limit(stock+retainedFood,0,prevWhCap)):0;
  return {population,morale,food:finalFood,aid,short,tax:centralTax,rawTax,levy:food.foodTax,warehouseSaved};
+}
+export function provinceOutlook(g:Game,region:number){
+ const r=g.world.regions[region],p=g.provinces[region],id=r?.owner??-1,n=g.nations[id];
+ if(!r||!p||!n)return {popDelta:0,moraleDelta:0,foodDelta:0,taxGold:0,harvest:0,intake:0};
+ const funded=n.gold>=budgetCost(g,id);
+ const food=foodBudget(g,region,n,funded);
+ const proj=projectProvince(g,id,region,funded,n.grain);
+ return {
+  popDelta:proj.population-p.population,
+  moraleDelta:proj.morale-p.morale,
+  foodDelta:proj.food-p.food,
+  taxGold:proj.tax,
+  harvest:food.harvest,
+  intake:food.intake,
+ };
 }
 // Hold borders, weather and deployments at their current values for the displayed estimate.
 export function fiscalOutlook(g:Game,id=g.player){
@@ -1754,8 +1846,8 @@ function economy(g:Game,id:number,ids:number[]){
   n.goods+=Math.max(0,1+marketGoods-agriPenalty);
   if(p.stance==='workshop'&&p.buildings.market>=1&&supplyRoute(g,id,seat(g,id),region).length>0){
    const safeWk=Math.ceil(p.population/48)*2+12;
-   const shifts=Math.min(2,Math.floor(Math.max(0,p.food-safeWk)/2));
-   if(shifts>0){p.food-=shifts*2;n.goods+=shifts*3;}
+   const shifts=Math.min(4,Math.floor(Math.max(0,p.food-safeWk)/2));
+   if(shifts>0){p.food-=shifts*2;n.goods+=shifts*4;}
   }
   if(projected.warehouseSaved>0)(n.techInspire??=[0,0,0,0])[0]=1;
   schools+=p.buildings.school;
@@ -1792,7 +1884,7 @@ function economy(g:Game,id:number,ids:number[]){
  for(const region of ids){
   const p=g.provinces[region],post=p.buildings.post??0;
   if(!post)continue;
-  const safe=Math.ceil(p.population/48)*2+(p.stance==='reserve'?20:12);
+  const safe=Math.ceil(p.population/48)*2+(p.stance==='reserve'?28:12);
   const sealExtra=(p.cityTier??0)>=6&&p.citySeal==='granary'?4:0;
   let spare=Math.min(post*8+sealExtra,Math.floor(p.food-safe));
   if(spare<=0)continue;
@@ -1820,14 +1912,14 @@ function economy(g:Game,id:number,ids:number[]){
   let quota=seats.length*12+(inspActive?16:0);
   if(!quota)continue;
   const needy=mIds.filter(rid=>g.provinces[rid].food<Math.ceil(g.provinces[rid].population/48)+6).sort((a,b)=>g.provinces[a].food-g.provinces[b].food);
-  const rich=mIds.filter(rid=>!g.provinces[rid].disaster&&g.provinces[rid].food>Math.ceil(g.provinces[rid].population/48)*2+(g.provinces[rid].stance==='reserve'?22:18)).sort((a,b)=>g.provinces[b].food-g.provinces[a].food);
+  const rich=mIds.filter(rid=>!g.provinces[rid].disaster&&g.provinces[rid].food>Math.ceil(g.provinces[rid].population/48)*2+(g.provinces[rid].stance==='reserve'?30:18)).sort((a,b)=>g.provinces[b].food-g.provinces[a].food);
   for(const dstId of needy){
    if(quota<=0)break;
    const dst=g.provinces[dstId],need=Math.ceil(dst.population/48)+6-dst.food;
    if(need<=0)continue;
    for(const srcId of rich){
     if(srcId===dstId||quota<=0)continue;
-    const src=g.provinces[srcId],safe=Math.ceil(src.population/48)*2+(src.stance==='reserve'?20:14);
+    const src=g.provinces[srcId],safe=Math.ceil(src.population/48)*2+(src.stance==='reserve'?28:14);
     const spare=Math.floor(src.food-safe);
     if(spare<=0||!supplyRoute(g,id,srcId,dstId).length)continue;
     const sent=Math.min(quota,spare,Math.ceil(need));
@@ -1880,9 +1972,9 @@ function economy(g:Game,id:number,ids:number[]){
    }else if(m.kind==='tax_remission'){
     if(p.tax!==0){m.status='revoked';m.summary=`${r.name}税级已另行调整，缓征中止`;continue;}
     const baseTax=m.savedTax!==undefined&&m.savedTax>=0?m.savedTax:(n.areaTaxes?.[r.macro]??n.tax);
-    const gov=rolePower(n,'governor',m.regionId),post=p.buildings.post??0;
-    const hypothetical=inlandRevenue(g,id,p.population,p.morale,baseTax,p.buildings.market,n,gov,post);
-    const zeroTax=inlandRevenue(g,id,p.population,p.morale,0,p.buildings.market,n,gov,post);
+    const gov=rolePower(n,'governor',m.regionId),post=p.buildings.post??0,insp=inspectorPower(n,r.macro);
+    const hypothetical=inlandRevenue(g,id,p.population,p.morale,baseTax,p.buildings.market,n,gov,post,insp,m.regionId);
+    const zeroTax=inlandRevenue(g,id,p.population,p.morale,0,p.buildings.market,n,gov,post,insp,m.regionId);
     m.actualRemittedGold=(m.actualRemittedGold??0)+Math.max(0,hypothetical-zeroTax);
     m.delivered++;
     m.summary=`${r.name}缓征第 ${m.delivered}/${m.quota} 季，累计实免赋税 ${m.actualRemittedGold} 金`;
@@ -1914,7 +2006,7 @@ function economy(g:Game,id:number,ids:number[]){
  n.research+=baseResearch(n,funded,schools)+rolePower(n,'scholar');
  if(n.studying!==null){const line=n.studying,cost=costOfStudy(n,line);if(n.research>=cost){n.research-=cost;n.tech[line]++;if(n.techInspire)n.techInspire[line]=0;n.studying=null;brief(g,id,'研究完成：'+researchItems[line][n.tech[line]-1]+'。');}}
  const hasAcademySeal=ids.some(rid=>(g.provinces[rid].cityTier??0)>=6&&g.provinces[rid].citySeal==='academy'&&n.talents.some(t=>t.role==='governor'&&t.target===rid));
- const examBoost=n.policies?.recruit==='exam'&&funded?1:0;
+ const examBoost=n.policies?.recruit==='exam'&&funded?2:0;
  const studyGain=(funded?b.education:0)+Math.min(4,schools)+(hasAcademySeal?1:0)+examBoost;
  if(n.schooling){
   n.schooling.progress+=studyGain;
@@ -2024,7 +2116,8 @@ function settleDiplomacyFinancesAndOps(g:Game,turnTaxes:number[]){
     const fort=p.buildings.fort??0,embassy=p.buildings.embassy??0;
     const guardTroops=defNation.armies.filter(a=>a.region===rid&&a.troops>0).reduce((s,a)=>s+a.troops,0);
     const atkPower=45+skill*6+Math.round((100-p.morale)*0.4)+embassyContactBonus(g,op.actor,defOwner);
-    const defPower=50+fort*8+embassy*6+Math.min(25,Math.floor(guardTroops/4));
+    const jimiDef=defNation.policies?.frontier==='jimi'&&p.retainedTax?12:0;
+    const defPower=50+fort*8+embassy*6+jimiDef+Math.min(25,Math.floor(guardTroops/4));
     if(p.buildingLog)delete p.buildingLog.subvertWarned;
     p.subvertCooldown=g.turn+6;
     if(atkPower>defPower){
@@ -2211,6 +2304,10 @@ export function endTurn(g:Game){
  }
  for(const t of g.treaties)if(--t.remaining===0&&(t.a===g.player||t.b===g.player)){
   g.report.push(t.dissolving?`与${g.world.countries[t.a===g.player?t.b:t.a].name}协商解除的同盟已正式终止。`:treatyNames[t.kind]+'期满，可派使续约。');
+ }
+ for(const n of g.nations)if(n.edicts?.length){
+  n.edicts=n.edicts.map(e=>({...e,remaining:e.remaining-1})).filter(e=>e.remaining>0);
+  if(!n.edicts.length)delete n.edicts;
  }
  g.treaties=g.treaties.filter(t=>t.remaining>0);evacuateStrandedArmies(g);g.turn++;
  // The report describes the completed season; the map describes routes open for the player's next decision.
