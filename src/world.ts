@@ -395,7 +395,36 @@ function assignCountries(regions:Region[], mask:Uint8Array, seats:number[], o:Wo
         if(score>best){best=score;proposed=r.id;}
       }
     }
-    const queue=capitals.slice();capitals.forEach((p,id)=>regions[p].owner=id);
+    const counts=new Int32Array(o.nations);
+    const frontiers=capitals.map(()=>new Set<number>());
+    capitals.forEach((p,id)=>{regions[p].owner=id;counts[id]=1;});
+    capitals.forEach((p,id)=>{
+      for(const n of regions[p].neighbors)if(regions[n].owner<0)frontiers[id].add(n);
+    });
+    const tieOffset=o.seed%o.nations;
+    for(let assigned=capitals.length;assigned<regions.length;assigned++){
+      let bestId=-1,minCount=Infinity,bestTie=Infinity;
+      for(let id=0;id<o.nations;id++){
+        for(const cand of frontiers[id])if(regions[cand].owner>=0)frontiers[id].delete(cand);
+        if(!frontiers[id].size)continue;
+        const tie=(id-tieOffset+o.nations)%o.nations;
+        if(counts[id]<minCount||(counts[id]===minCount&&tie<bestTie)){
+          minCount=counts[id];bestTie=tie;bestId=id;
+        }
+      }
+      if(bestId<0)break;
+      const capRegion=regions[capitals[bestId]];
+      let chosen=-1,bestDist=Infinity,bestJitter=Infinity;
+      for(const cand of frontiers[bestId]){
+        const d=distance(regions[cand],capRegion),j=hash(cand,bestId,o.seed);
+        if(d<bestDist||(d===bestDist&&j<bestJitter)){bestDist=d;bestJitter=j;chosen=cand;}
+      }
+      if(chosen<0)break;
+      frontiers[bestId].delete(chosen);
+      regions[chosen].owner=bestId;counts[bestId]++;
+      for(const n of regions[chosen].neighbors)if(regions[n].owner<0)frontiers[bestId].add(n);
+    }
+    const queue=regions.filter(r=>r.owner>=0).map(r=>r.id);
     for(let i=0;i<queue.length;i++) for(const n of regions[queue[i]].neighbors)
       if(regions[n].owner<0){regions[n].owner=regions[queue[i]].owner;queue.push(n);}
     const prefixStart=Math.floor(hash(o.seed,73,11)*countryPrefixes.length);

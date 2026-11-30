@@ -1,4 +1,4 @@
-import {hasPact,seat,supplyRoute,tradeUnitPrice,downstreamRegion,provinceFood,type Game,type Objective,type Trade} from './rules.js';
+import {hasPact,seat,supplyRoute,tradeUnitPrice,downstreamRegion,provinceFood,type EndingOutcome,type Game,type Objective,type Trade} from './rules.js';
 import {currentDecision,resolveDecision} from './council.js';
 export type StoryId='tutorial'|'jiuchuan'|'changping'|'dingzu'|'duhai';
 export interface Chronicle {
@@ -224,7 +224,7 @@ export function storyObjectives(g:Game):Objective[]{
   val('固本：盟约维系且前线有粮达三季',g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['alliance'])&&c.choices.envoy?c.supplied:0,3,[pass,second]),
   val('进取：控制'+g.world.regions[source].name,Number(g.world.regions[source].owner===g.player),1,[source]),val('进取：积存军粮',n.grain,260,[pass])];
 }
-function finish(g:Game,text:string){const s=g.story!;s.ended=true;s.ending=text;g.victory=text;g.report.push(text+'。可继续经营本局。');}
+function finish(g:Game,text:string,outcome:EndingOutcome='victory'){const s=g.story!;s.ended=true;s.ending=text;g.victory=text;g.outcome=outcome;g.report.push(text+'。可继续经营本局。');}
 function reliefShipment(g:Game,s:Story,c:Chronicle){
  const [city,gate,source]=s.landmarks,nation=g.nations[g.player];
  if(s.id!=='tutorial' && !c.choices[s.id==='duhai'?'charter':'breach'])return;
@@ -244,7 +244,7 @@ function reliefShipment(g:Game,s:Story,c:Chronicle){
 }
 export function advanceStory(g:Game,alliedGrain=0){
  const s=g.story!,n=g.nations[g.player],[city,pass]=s.landmarks,c=chronicle(s,g.turn);
- if(g.world.regions[g.world.countries[g.player].capital].owner!==g.player){finish(g,'失都：朝廷流离，故事结束');return;}
+ if(g.world.regions[g.world.countries[g.player].capital].owner!==g.player){finish(g,'失都：朝廷流离，故事结束','defeat');return;}
  if(s.id==='jiuchuan'&&s.chapter>=2&&seat(g,s.partner)<0){
   const gateOwner=g.world.regions[pass].owner;
   const fallback=gateOwner!==g.player&&seat(g,gateOwner)>=0?gateOwner:g.world.countries.find(x=>x.id!==g.player&&seat(g,x.id)>=0)?.id;
@@ -291,5 +291,5 @@ export function advanceStory(g:Game,alliedGrain=0){
  }else if((s.id==='tutorial'||s.id==='duhai')&&goals.every((_,i)=>met(i))){
   finish(g,(g.world.regions[pass].owner===g.player?'据关转运':'缔约通粮')+'：救济粮如期抵达');return;
  }
- if(!s.ended&&g.turn>=s.deadline)finish(g,'期限已至：'+storyTitles[s.id]+'未能达成目标');
+ if(!s.ended&&g.turn>=s.deadline)finish(g,'期限已至：'+storyTitles[s.id]+'未能达成目标','defeat');
 }

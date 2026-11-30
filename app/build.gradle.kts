@@ -9,8 +9,8 @@ android {
         applicationId = "code.yslab.atlas"
         minSdk = 29
         targetSdk = 37
-        versionCode = 11
-        versionName = "6.0.0"
+        versionCode = 12
+        versionName = "6.0.1"
     }
     signingConfigs {
         val fileName = System.getenv("ATLAS_KEYSTORE")

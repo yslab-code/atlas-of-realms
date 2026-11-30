@@ -52,7 +52,7 @@ export const CHALLENGES: ChallengeInfo[] = [
   },
 ];
 
-export const recommendedQuickSeeds = [1024, 2048, 777, 9317, 1333];
+export const recommendedQuickSeeds = [1024, 2024, 6144, 666, 1333];
 
 export function createChallenge(id: ChallengeId, seed = 501): Game {
   if (id === 'challenge_pass') {
@@ -227,6 +227,7 @@ export function advanceChallenge(g: Game): void {
       supplyRoute(g, g.player, seat(g, g.player), target).includes(gate)
     ) {
       g.victory = `挑战成功：夺取${g.world.regions[gate].name}并实送军粮至${g.world.regions[target].name}`;
+      g.outcome = 'victory';
       g.report.push(g.victory + '。');
       return;
     }
@@ -248,12 +249,14 @@ export function advanceChallenge(g: Game): void {
     }
     if ((repelled && (meta.heldStreak ?? 0) >= 2) || (g.turn >= deadline && (meta.heldStreak ?? 0) >= 2)) {
       g.victory = `挑战成功：稳守${g.world.regions[gate].name}并化解来犯主力`;
+      g.outcome = 'victory';
       g.report.push(g.victory + '。');
       return;
     }
   } else if (id === 'challenge_trade') {
     if ((meta.tradeGrain ?? 0) >= 60 && (meta.tradeSeasons ?? 0) >= 4) {
       g.victory = `挑战成功：${meta.tradeSeasons} 季共购入 ${meta.tradeGrain} 粮，两岸通畅`;
+      g.outcome = 'victory';
       g.report.push(g.victory + '。');
       return;
     }
@@ -270,6 +273,7 @@ export function advanceChallenge(g: Game): void {
       provinceFood(g, neighbor).balance >= 0
     ) {
       g.victory = `挑战成功：${g.world.regions[town].name}升府后两城冬储充裕`;
+      g.outcome = 'victory';
       g.report.push(g.victory + '。');
       return;
     }
@@ -282,6 +286,7 @@ export function advanceChallenge(g: Game): void {
       .map((o) => `${o.text}（${o.current}/${o.target}）`)
       .join('；');
     g.victory = `期限已至（第 ${deadline} 季）：未竟项——${missing || '未能达成挑战条件'}`;
+    g.outcome = 'defeat';
     g.report.push(g.victory + '。可同种子再试。');
   }
 }
@@ -291,6 +296,8 @@ export interface QuickOpeningPreview {
   neighborCount: number;
   contestedSpot: string;
   seaLaneCount: number;
+  balanced: boolean;
+  maxShare: number;
   warnings: string[];
   summary: string;
 }
@@ -299,6 +306,14 @@ export function inspectQuickOpening(w: World, player: number): QuickOpeningPrevi
   const capId = w.countries[player]?.capital ?? 0;
   const cap = w.regions[capId];
   const own = w.regions.filter((r) => r.owner === player);
+  const counts = new Int32Array(w.countries.length);
+  for (const r of w.regions) if (r.owner >= 0 && r.owner < counts.length) counts[r.owner]++;
+  const threshold = Math.ceil(w.regions.length * 0.6);
+  let maxCount = 0;
+  for (const c of counts) if (c > maxCount) maxCount = c;
+  const balanced = maxCount < threshold;
+  const maxShare = w.regions.length ? maxCount / w.regions.length : 0;
+
   const neighborOwners = new Set<number>();
   const contested: { id: number; score: number }[] = [];
   const seaSet = new Set(w.seaLanes.flat());
@@ -319,6 +334,7 @@ export function inspectQuickOpening(w: World, player: number): QuickOpeningPrevi
   contested.sort((a, b) => b.score - a.score);
   const best = contested[0] ? w.regions[contested[0].id] : undefined;
   const warnings: string[] = [];
+  if (!balanced) warnings.push('某国开局已达六成胜利线，建议更换种子');
   if (neighborOwners.size < 2) warnings.push('开局仅接壤单一邻国，扩张方向较窄');
   if (!contested.length) warnings.push('暂无直接陆海接壤目标');
 
@@ -334,9 +350,17 @@ export function inspectQuickOpening(w: World, player: number): QuickOpeningPrevi
     neighborCount: neighborOwners.size,
     contestedSpot,
     seaLaneCount,
+    balanced,
+    maxShare,
     warnings,
     summary,
   };
+}
+
+export function isValidQuickOpening(w: World, player: number): boolean {
+  const info = inspectQuickOpening(w, player);
+  const minNeighbors = w.countries.length >= 3 ? 2 : 1;
+  return info.balanced && info.neighborCount >= minNeighbors && info.contestedSpot !== '周边暂无争夺点';
 }
 
 /** Fixed 14-region 4-nation sample for verifying multi-strategy viability (Section 8.3). */

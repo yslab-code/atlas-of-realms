@@ -1,11 +1,12 @@
 // Out-of-game persistence: Hall of Fame, Achievements, first-season guide state, and in-game Codex.
-import { cityTierName, seat, seasonName, type Game } from './rules.js';
+import { cityTierName, classifyOutcome, isPlayerVictory, seat, seasonName, type EndingOutcome, type Game } from './rules.js';
 
 export interface HallEntry {
   id: string;
   nation: string;
   mode: string;
   ending: string;
+  outcome?: EndingOutcome;
   turn: number;
   seasonLabel: string;
   regions: number;
@@ -138,7 +139,7 @@ export function evaluateAchievements(g: Game, store = defaultStore()): Achieveme
   const levees = land.reduce((s, r) => s + (g.provinces[r.id]?.buildings.levee ?? 0), 0);
   const hasGrand = land.some((r) => (g.provinces[r.id]?.cityTier ?? 0) >= 6 && g.provinces[r.id]?.citySeal);
   const treaties = g.treaties.filter((t) => t.a === p || t.b === p);
-  const hasWon = Boolean(g.victory || g.story?.ended || g.story?.ending);
+  const hasWon = isPlayerVictory(g);
   const diff = g.aiDifficulty ?? 'normal';
 
   const checks: [string, boolean][] = [
@@ -151,7 +152,7 @@ export function evaluateAchievements(g: Game, store = defaultStore()): Achieveme
     ['coalition', treaties.some((t) => t.kind === 'coalition') || Boolean(g.operations?.some((o) => o.actor === p))],
     ['hard_win', hasWon && !g.story && !g.challengeId && (diff === 'hard' || diff === 'expert')],
     ['grand_map', g.world.regions.length >= 320 && g.turn >= 20],
-    ['story_clear', Boolean(g.story && (g.story.ended || g.story.ending))],
+    ['story_clear', Boolean(g.story && hasWon)],
     ['pop_boom', pop >= 10000],
     ['tech_master', pn.tech.filter((lv) => lv >= 5).length >= 2],
   ];
@@ -176,6 +177,7 @@ export function recordVictoryHall(g: Game, ending: string, store = defaultStore(
     nation: g.world.countries[g.player]?.name ?? '未知国',
     mode: g.story ? '故事剧本' : g.challengeId ? '战役挑战' : g.playstyle === 'quick' ? '快速征服' : '深度治国',
     ending,
+    outcome: classifyOutcome(g) ?? 'victory',
     turn: g.turn,
     seasonLabel: seasonName(g),
     regions: g.world.regions.length,

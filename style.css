@@ -771,7 +771,13 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
   inset: 0;
   pointer-events: none;
 }
-#hud > .top, #hud > .tools, #hud > .mapbar {
+#hud > .top, #hud > .mapbar {
+  pointer-events: auto;
+}
+#hud > .tools {
+  pointer-events: none;
+}
+#hud > .tools > * {
   pointer-events: auto;
 }
 
@@ -877,12 +883,12 @@ button:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid
     top: 43px;
   }
   .tools button {
-    min-height: 30px;
-    padding: .2rem .45rem;
+    min-height: 36px;
+    padding: .24rem .5rem;
     font-size: .8rem;
   }
   #panel {
-    top: 79px;
+    top: 84px;
     bottom: 6px;
   }
   .preview #panel {
@@ -1022,9 +1028,14 @@ html[data-ui-scale="compact"] {
 html[data-ui-scale="large"] {
   font-size: 17px;
 }
-#hud > .todo-strip,
 #hud > .season-brief,
 #hud > .guide-card {
+  pointer-events: auto;
+}
+#hud > .todo-strip {
+  pointer-events: none;
+}
+.todo-strip > * {
   pointer-events: auto;
 }
 .todo-strip {
@@ -1142,6 +1153,9 @@ html[data-ui-scale="large"] {
     right: max(8px, env(safe-area-inset-right));
     max-width: none;
     justify-content: flex-start;
+  }
+  .todo-chip {
+    min-height: 32px !important;
   }
   .season-brief {
     top: 136px;
