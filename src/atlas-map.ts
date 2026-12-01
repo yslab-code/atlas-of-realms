@@ -35,13 +35,25 @@ export interface DraftOverlay {
 }
 
 export interface MapCue {
-  kind: 'battle' | 'capture' | 'disaster' | 'upgrade' | 'diplomacy' | 'march' | 'siege' | 'tech' | 'ambition';
+  kind: 'battle' | 'capture' | 'disaster' | 'upgrade' | 'diplomacy' | 'march' | 'siege' | 'tech' | 'ambition' | 'trade';
   region: number;
   from?: number;
   route?: number[];
   actorColor?: string;
   major?: boolean;
+  isPlayerInvolved?: boolean;
+  playerWon?: boolean;
   label: string;
+}
+
+const cueDurationMs: Record<MapCue['kind'], number> = {
+  march: 600, trade: 700, battle: 780, capture: 600, siege: 720,
+  disaster: 1100, upgrade: 1000, diplomacy: 850, tech: 1150, ambition: 1800,
+};
+
+function cuePriority(cue: MapCue): number {
+  const battleResult = cue.kind === 'capture' ? 2 : cue.kind === 'battle' ? 1 : 0;
+  return (cue.major ? 8 : 0) + (cue.isPlayerInvolved ? 4 : 0) + battleResult;
 }
 
 const paints = [
@@ -245,22 +257,23 @@ export class AtlasMap {
   } | null = null;
 
   triggerCues(list: MapCue[]) {
-    if (!list.length) return;
     const mode = getMotionMode();
-    if (mode === 'off') {
-      this.cues = [];
-      this.invalidate();
+    if (document.hidden || mode === 'off') {
+      this.skipCues();
       return;
     }
-    const filtered = mode === 'major' ? list.filter((c) => c.major !== false) : list;
-    if (!filtered.length) return;
+    let visible = mode === 'major' ? list.filter(c => c.major) : list;
+    if (visible.length > 14) {
+      // Reserve the limited labels for important results, retaining settlement order on screen.
+      const chosen = new Set([...visible].sort((a, b) => cuePriority(b) - cuePriority(a)).slice(0, 14));
+      visible = visible.filter(c => chosen.has(c)).slice(0, 14);
+    }
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const duration = mode === 'fast' ? 1200 : 2000;
-    const stagger = mode === 'fast' ? 40 : 65;
-    this.cues = filtered.slice(0, 14).map((c, i) => ({
+    const stagger = mode === 'fast' ? 18 : 36;
+    this.cues = visible.map((c, i) => ({
       ...c,
       started: now + i * stagger,
-      duration,
+      duration: mode === 'fast' ? Math.round(cueDurationMs[c.kind] * 0.55) : cueDurationMs[c.kind],
     }));
     this.invalidate();
   }
@@ -365,7 +378,7 @@ export class AtlasMap {
             this.tween = null;
           }
         } else if (mode === 'major') {
-          this.cues = this.cues.filter(cue => cue.major !== false);
+          this.cues = this.cues.filter(cue => cue.major);
         }
         this.syncAmbientTimer();
         this.invalidate();
@@ -1722,10 +1735,10 @@ export class AtlasMap {
     if (g && getMotionMode() === 'full' && this.scale >= 1.15) {
       const tAmb = ((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.00024) % 1000;
       c.save();
-      // Animated trade caravans along active unblocked routes
+      // A signed contract can still fail its price or stock checks. Only show settled cargo.
       let drawnTrades = 0;
-      for (const tr of g.trades) {
-        if (tr.remaining <= 0 || tr.blocked !== null || tr.route.length < 2) continue;
+      for (const tr of g.seasonEvents ?? []) {
+        if (tr.subkind !== 'trade' || !tr.amount || !tr.route || tr.route.length < 2) continue;
         if (drawnTrades++ >= 24) break;
         const pos = (tAmb * 1.3 + drawnTrades * 0.37) % 1;
         const segFloat = pos * (tr.route.length - 1);
@@ -1737,7 +1750,7 @@ export class AtlasMap {
         const cxCar = ox + (ra.x + (rb.x - ra.x) * frac) * this.width;
         const cyCar = oy + (ra.y + (rb.y - ra.y) * frac) * this.height;
         if (cxCar < -12 || cxCar > w + 12 || cyCar < -12 || cyCar > h + 12) continue;
-        c.fillStyle = tr.resource === 'grain' ? '#d49a2a' : '#4a7a64';
+        c.fillStyle = '#d49a2a';
         c.strokeStyle = '#fff5db';
         c.lineWidth = 1;
         c.beginPath();
@@ -1826,16 +1839,35 @@ export class AtlasMap {
           diplomacy: { stroke: '#3a6f59', bg: '#1e4636', text: '#eff8f2' },
           march: { stroke: '#29576b', bg: '#193d4d', text: '#f0f7fa' },
           siege: { stroke: '#914228', bg: '#662b17', text: '#fff4eb' },
+          trade: { stroke: '#88712d', bg: '#615322', text: '#fffae7' },
           tech: { stroke: '#476b85', bg: '#264459', text: '#eef6fc' },
           ambition: { stroke: '#b98b2c', bg: '#6e5214', text: '#fff7dc' },
         };
-        const pal = palette[cue.kind] ?? palette.diplomacy;
+        const pal = cue.playerWon === false && (cue.kind === 'capture' || cue.kind === 'battle')
+          ? palette.battle : palette[cue.kind];
         c.save();
         c.globalAlpha = Math.max(0, Math.min(1, alpha));
         const routeIds = cue.route && cue.route.length >= 2 ? cue.route : cue.from !== undefined ? [cue.from, cue.region] : null;
         if (routeIds) {
           const pts = routeIds.map((id) => world.regions[id]).filter(Boolean);
-          if (pts.length >= 2) {
+          if (pts.length >= 2 && cue.kind === 'trade') {
+            // Draw the settled cargo route through each recorded stop, including the pass.
+            c.strokeStyle = pal.stroke;
+            c.lineWidth = 2;
+            c.setLineDash([3, 3]);
+            c.beginPath();
+            pts.forEach((p, i) => i ? c.lineTo(sx(p), sy(p)) : c.moveTo(sx(p), sy(p)));
+            c.stroke();
+            c.setLineDash([]);
+            const progress = Math.min(1, t / 0.75) * (pts.length - 1);
+            const leg = Math.min(Math.floor(progress), pts.length - 2);
+            const fraction = progress - leg;
+            const px = sx(pts[leg]) + (sx(pts[leg + 1]) - sx(pts[leg])) * fraction;
+            const py = sy(pts[leg]) + (sy(pts[leg + 1]) - sy(pts[leg])) * fraction;
+            c.fillStyle = '#efcf77';
+            c.fillRect(px - 3.5, py - 3.5, 7, 7);
+            c.strokeRect(px - 3.5, py - 3.5, 7, 7);
+          } else if (pts.length >= 2) {
             const fx = sx(pts[0]),
               fy = sy(pts[0]);
             const mx = (fx + tx) / 2,
@@ -1854,7 +1886,8 @@ export class AtlasMap {
             const inv = 1 - marchU;
             const px = inv * inv * fx + 2 * inv * marchU * mx + marchU * marchU * tx;
             const py = inv * inv * fy + 2 * inv * marchU * my + marchU * marchU * ty;
-            if (marchU < 1 || cue.kind === 'march') {
+            const military = cue.kind === 'march' || cue.kind === 'siege' || cue.kind === 'capture' || cue.kind === 'battle';
+            if (military && (marchU < 1 || cue.kind === 'march')) {
               c.fillStyle = cue.actorColor ?? pal.bg;
               c.strokeStyle = '#fff5dc';
               c.lineWidth = 1.3;
@@ -1872,7 +1905,8 @@ export class AtlasMap {
             }
           }
         }
-        const impactT = routeIds ? Math.max(0, (t - 0.28) / 0.72) : t;
+        const arrival = cue.kind === 'trade' ? 0.75 : 0.42;
+        const impactT = routeIds ? Math.max(0, (t - arrival) / (1 - arrival)) : t;
         if (impactT > 0) {
           const radius = 8 + impactT * 28;
           c.strokeStyle = pal.stroke;

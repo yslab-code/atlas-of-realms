@@ -34,6 +34,7 @@ import {
   recoverLegacyState,
   reputation,
   seasonName,
+  seasonEventPriority,
   supplyRoute,
   traitDescription,
   treatyNames,
@@ -55,7 +56,7 @@ import {
 } from './rules.js';
 import { analyzeDiplomacy, diplomaticProfile } from './diplomacy.js';
 import { CHALLENGES, createChallenge, inspectQuickOpening, isValidQuickOpening } from './challenges.js';
-import { activeStoryLandmarks, storyDecision, tutorialDebrief } from './stories.js';
+import { activeStoryLandmarks, inheritTutorialComparison, storyDecision, tutorialDebrief } from './stories.js';
 import { esc, button, opts, names, stat } from './ui-parts.js';
 import { talentBadgeHtml, talentDossier, bindAppointment } from './portraits.js';
 import { analyzeThreatLinks, describeSupply, findReliefSource } from './supply-view.js';
@@ -1677,9 +1678,10 @@ function refresh() {
   if (g.story?.id === 'tutorial' && !g.story.ended && g.story.landmarks.length >= 3) {
     const [city, gate, source] = g.story.landmarks;
     const open = supplyRoute(g, g.player, city, source).length > 0;
-    if (selected < 0) todos.push({ label: `① 点${g.world.regions[city]?.name ?? '京畿'}查缺粮`, doId: `loc-${city}`, warn: true });
-    else if (!open) todos.push({ label: `② 借道或夺${g.world.regions[gate]?.name ?? '石门关'}`, doId: `loc-${gate}`, warn: true });
-    else todos.push({ label: '③ 推进待粮抵京', doId: 'next-turn' });
+    if (open) todos.push({ label: '粮道已通 · 结算运粮', doId: 'next-turn' });
+    else if (n.armies.some(a => a.target === gate)) todos.push({ label: '军令已发 · 推进战局', doId: 'next-turn' });
+    else if (selected < 0) todos.push({ label: `① 点${g.world.regions[city]?.name ?? '京畿'}查缺粮`, doId: `loc-${city}`, warn: true });
+    else todos.push({ label: '② 比较借道与夺关', doId: 'tab-任务', warn: true });
   }
   if (topThreat) {
     const tName = g.world.regions[topThreat.target]?.name ?? '边关';
@@ -1794,6 +1796,45 @@ function decisionCard(g: Game) {
   );
 }
 
+function tutorialRoutes(g: Game) {
+  const story = g.story!;
+  const [city, gate, source] = story.landmarks;
+  const place = (rid: number) => esc(g.world.regions[rid].name);
+  const open = supplyRoute(g, g.player, city, gate).length > 0 && supplyRoute(g, g.player, gate, source).length > 0;
+  const incoming = g.nations[g.player].armies.find(a => a.target === gate);
+  if (open || incoming) {
+    const status = open ? `粮道已通，下一季核算从${place(source)}运抵${place(city)}的赈粮。`
+      : `第 ${incoming!.id + 1} 军已受命前往${place(gate)}，下一季结算行军与交锋。`;
+    return `<div class="card"><h3>${open ? '准备运粮' : '军令已发'}</h3><p>${status}</p></div>`;
+  }
+  const host = g.world.regions[gate].owner;
+  const passage = previewOrder(g, { type: 'treaty', kind: 'passage', partner: host });
+  const army = currentStationaryArmy(g, city);
+  const combat = army ? previewCombat(g, g.player, army.id, gate, army.troops) : null;
+  const dispatch = army ? previewOrder(g, { type: 'dispatch', army: army.id, target: gate, amount: army.troops, confirmHostile: true }) : null;
+  const militaryCost = combat && dispatch?.ok
+    ? `${army!.troops} 人全军出发预计 ${combat.eta} 季抵达、耗粮 ${combat.totalRation}${combat.expectedAttackerLoss ? `、损兵 ${combat.expectedAttackerLoss.join('–')} 人` : ''}。可调整兵力。`
+    : dispatch?.message ?? `${g.world.regions[city].name}暂无可派驻军。`;
+  return `<article class="card tutorial-routes"><h3>${place(city)}缺粮</h3><p>${place(source)}的粮要经${place(gate)}入京。第 ${story.deadline} 季结束前，至少运抵一批。</p>
+    <div><b>借道</b><p>${esc(passage.message)}。关城归属不变。</p>${passage.ok ? button('查看通行条款', 'tutorial-passage') : ''}</div>
+    <div><b>夺关</b><p>${esc(militaryCost)}</p>${dispatch?.ok ? button('拟定夺关军令', 'tutorial-march') : ''}</div></article>`;
+}
+
+function tutorialShipment(g: Game) {
+  const turn = g.story?.tutorialResult?.completedTurn;
+  return g.seasonEvents?.find(e => e.turn === turn && e.kind === 'governance' && e.subkind === 'trade'
+    && e.route?.length && e.route.every(rid => g.world.regions[rid]));
+}
+
+function tutorialResultHtml(g: Game) {
+  const debrief = tutorialDebrief(g);
+  if (!debrief) return '';
+  const shipment = tutorialShipment(g);
+  const receipt = shipment?.route
+    ? `<p>${esc(shipment.route.map(rid => g.world.regions[rid].name).join(' → '))} · ${esc(shipment.delta)}</p>${button('在地图查看粮路', 'tutorial-replay-shipment')}` : '';
+  return `<div class="card edict-card"><b>${esc(debrief.routeLabel)}</b><p>${esc(debrief.detail)}</p><table class="debrief-table"><thead><tr><th>维度</th><th>本局实绩</th><th>${esc(debrief.comparisonLabel)}</th></tr></thead><tbody>${debrief.rows.map(row => `<tr><td>${esc(row.metric)}</td><td>${esc(row.actual)}</td><td>${esc(row.alt)}</td></tr>`).join('')}</tbody></table><p class="hint">${esc(debrief.altHint)}</p>${receipt}</div>`;
+}
+
 function renderPanel() {
   if (!game || !tab) {
     panel.hidden = true;
@@ -1899,8 +1940,8 @@ function renderPanel() {
         : g.playstyle === 'quick'
           ? '快速征服 · 胜利目标'
           : '胜利条件';
-    const subMeta = g.story
-      ? `<div class="card"><h3>${g.story.adapted ? '平行改编 · 架空故事' : '原版世界'}　·　第 ${g.story.chapter} 章</h3><p>${g.story.adapted ? '故事目标已按本局地理重新选取。' : g.story.id === 'tutorial' ? '恢复粮道，可与邻国签约或派军控制关隘。' : esc(stories[g.story.id as keyof typeof stories]?.[1] ?? '')}　期限为第 ${g.story.deadline} 季。</p></div>`
+    const subMeta = g.story?.id === 'tutorial' ? (g.story.ended ? tutorialResultHtml(g) : tutorialRoutes(g)) : g.story
+      ? `<div class="card"><h3>${g.story.adapted ? '平行改编 · 架空故事' : '原版世界'}　·　第 ${g.story.chapter} 章</h3><p>${g.story.adapted ? '故事目标已按本局地理重新选取。' : esc(stories[g.story.id as keyof typeof stories]?.[1] ?? '')}　期限为第 ${g.story.deadline} 季。</p></div>`
       : g.challengeId
         ? `<div class="card"><h3>十二季战役挑战</h3><p>${esc(CHALLENGES.find((c) => c.id === g.challengeId)?.goalSummary ?? '')}（当前第 ${g.turn} / 12 季）</p></div>`
         : '';
@@ -2085,7 +2126,9 @@ function next() {
     if (ev.region === undefined) continue;
     const isDisaster = ev.subkind === 'disaster' || ev.title.includes('洪水') || ev.title.includes('旱灾') || ev.title.includes('风暴');
     const kind: MapCue['kind'] =
-      ev.subkind === 'march' || ev.kind === 'move'
+      ev.subkind === 'trade' && ev.route && ev.route.length >= 2
+        ? 'trade'
+      : ev.subkind === 'march' || ev.kind === 'move'
         ? 'march'
         : ev.subkind === 'siege'
           ? 'siege'
@@ -2112,6 +2155,8 @@ function next() {
       route: ev.route,
       actorColor: ev.actorNation !== undefined ? paint(ev.actorNation) : undefined,
       major: ev.major,
+      isPlayerInvolved: ev.isPlayerInvolved,
+      playerWon: ev.playerWon,
       label: ev.delta ?? ev.title.slice(0, 6),
     });
   }
@@ -2134,7 +2179,7 @@ function next() {
     playCue('tech');
     haptic('light');
   }
-  seasonBrief = evs.filter((e) => e.major).slice(0, 3);
+  seasonBrief = evs.filter((e) => e.major).sort((a, b) => seasonEventPriority(b) - seasonEventPriority(a)).slice(0, 3);
   clearTimeout(briefTimer);
   if (seasonBrief.length) {
     briefTimer = window.setTimeout(() => {
@@ -2170,10 +2215,8 @@ function next() {
             : game.story
               ? '史卷终章'
               : '推演凯旋';
-    const debrief = game.story?.id === 'tutorial' ? tutorialDebrief(game) : null;
-    const debriefHtml = debrief
-      ? `<div class="card edict-card"><b>${esc(debrief.routeLabel)}</b><p>${esc(debrief.detail)}</p><table class="debrief-table"><thead><tr><th>维度</th><th>本局实绩</th><th>另一路线对照</th></tr></thead><tbody>${debrief.rows.map((row) => `<tr><td>${esc(row.metric)}</td><td>${esc(row.actual)}</td><td>${esc(row.alt)}</td></tr>`).join('')}</tbody></table><p class="hint">${esc(debrief.altHint)}</p></div>`
-      : '';
+    const debriefHtml = tutorialResultHtml(game);
+    const debrief = Boolean(debriefHtml);
     const rating = !debrief ? computeEndingRating(game) : null;
     const ratingHtml = rating
       ? `<div class="card edict-card rating-card"><b>综合评定：${esc(rating.grade)}等 · ${esc(rating.title)}</b><p class="hint">${esc(rating.epitaph)}</p></div>`
@@ -2344,6 +2387,44 @@ document.addEventListener('click', (e) => {
   const b = (e.target as Element).closest<HTMLElement>('[data-do]');
   if (!b) return;
   const id = b.dataset.do!;
+  if (id === 'tutorial-replay-shipment' && game?.story?.id === 'tutorial' && game.story.ended) {
+    const current = game;
+    const ev = tutorialShipment(current);
+    if (!ev?.route || ev.region === undefined) return;
+    closeDialog();
+    tab = '';
+    selected = -1;
+    map.reset();
+    refresh();
+    map.triggerCues([{kind:'trade',region:ev.region,from:ev.from,route:ev.route,major:true,isPlayerInvolved:true,label:ev.delta ?? ev.title}]);
+    toast(ev.route.map(rid => current.world.regions[rid].name).join(' → ') + ' · ' + (ev.delta ?? ev.title));
+    return;
+  }
+  if (game?.story?.id === 'tutorial' && !game.story.ended && ['tutorial-passage','tutorial-sign-passage','tutorial-march'].includes(id)) {
+    const [city, gate] = game.story.landmarks;
+    const partner = game.world.regions[gate].owner;
+    if (id === 'tutorial-march') {
+      const army = currentStationaryArmy(game, city);
+      if (!army) return;
+      tab = '';
+      selected = city;
+      draftArmyId = army.id;
+      draftTarget = gate;
+      draftAmount = army.troops;
+      map.focus(gate);
+      refresh();
+    } else {
+      const action: Action = { type: 'treaty', kind: 'passage', partner };
+      if (id === 'tutorial-sign-passage') {
+        closeDialog();
+        perform(action);
+      } else {
+        const check = previewOrder(game, action);
+        dialog('借道通粮', `<p>${esc(check.message)}</p><div class="actions">${check.ok ? button('签订通行约', 'tutorial-sign-passage', 'primary') : ''}${button('返回比较', 'close-dialog')}</div>`);
+      }
+    }
+    return;
+  }
   if (id === 'story-choice' && game) {
     if (modal.open) closeDialog();
     perform({ type: 'storyChoice', event: b.dataset.event!, choice: b.dataset.choice! });
@@ -3061,6 +3142,7 @@ document.addEventListener('click', (e) => {
       playstyle: 'story',
       aiDifficulty: game.aiDifficulty ?? 'normal',
     });
+    inheritTutorialComparison(game, fresh);
     closeDialog();
     adopt(fresh);
     persist();

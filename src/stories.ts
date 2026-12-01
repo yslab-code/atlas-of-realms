@@ -1,12 +1,20 @@
-import {hasPact,seat,supplyRoute,tradeUnitPrice,downstreamRegion,provinceFood,type EndingOutcome,type Game,type Objective,type Trade} from './rules.js';
+import {hasPact,recordSeasonEvent,seat,supplyRoute,tradeUnitPrice,downstreamRegion,provinceFood,type EndingOutcome,type Game,type Objective,type Trade} from './rules.js';
 import {currentDecision,resolveDecision} from './council.js';
 export type StoryId='tutorial'|'jiuchuan'|'changping'|'dingzu'|'duhai';
 export interface Chronicle {
+ frontlineTracked?:true;
  choices:Record<string,string>;volume:number;tradeTurn:number;tradeStreak:number;supplied:number;chapterStart:number;evacuated?:number;reliefTurn?:number;ch1TradeTurn?:number;ch1TradeGrain?:number;
+}
+type CompletedRoute = 'military'|'diplomatic';
+export interface TutorialMetrics {
+ completedTurn:number; deliveredGrain:number|null; battleLosses:number|null; supplyLosses:number|null;
+ remainingTroops:number; gold:number; cityFood:number; relation:number;
 }
 export interface Story {
  id:StoryId;adapted:boolean;chapter:number;deadline:number;ended:boolean;ending:string;
  landmarks:number[];partner:number;delivered:number;initialPopulation:number;chapters:string[];chronicle?:Chronicle;
+ tutorialTracking?:{deliveredGrain:number;battleLosses:number;supplyLosses:number};
+ tutorialResult?:TutorialMetrics; tutorialOpening?:string; tutorialComparison?:Partial<Record<CompletedRoute,TutorialMetrics>>;
 }
 export const storyTitles={tutorial:'石门粮道',jiuchuan:'九川春秋',changping:'长平前夜',dingzu:'鼎足山河',duhai:'渡海之约'};
 const population=(g:Game)=>g.world.regions.reduce((s,r)=>s+(r.owner===g.player?g.provinces[r.id].population:0),0);
@@ -150,6 +158,8 @@ export function makeStory(g:Game,id:StoryId,adapted:boolean):Story{
  const story:Story={id,adapted,chapter:1,deadline:{tutorial:8,jiuchuan:14,changping:14,dingzu:20,duhai:14}[id],
   ended:false,ending:'',landmarks:marks,partner,delivered:0,initialPopulation:population(g),chapters:[]};
  story.chronicle=fresh(story,1);
+ if(id==='changping'){story.chronicle.frontlineTracked=true;g.nations[g.player].armies[0].frontlineTroops=g.nations[g.player].armies[0].troops;}
+ if(id==='tutorial')story.tutorialTracking={deliveredGrain:0,battleLosses:0,supplyLosses:0};
  const introductions={tutorial:'石门关隔断粮道。争取通行或派军取得关隘。',changping:'前线缺粮，援国观望。议定驻军与求援方略，或护送民户撤回都畿。',dingzu:'前线转运每季多耗十八份口粮。朝议正等候决定栈道运粮和盟国使节安排。',jiuchuan:'第一章·断漕。上游决口，下游将闭航。都城催粮，诸埠等待议定赈济。',duhai:'渡口商船停航。与粮商议价并打通咽喉，使两侧恢复往来。'};
  g.report.push((adapted?'架空改编 · ':'')+storyTitles[id],introductions[id]);return story;
 }
@@ -194,30 +204,56 @@ function reliefSource(g:Game,s:Story,preferred:number){
  return {kind:'none' as const,id:preferred,owner,amount:Math.floor(provAvail(preferred))};
 }
 export interface TutorialDebrief {
-  routeLabel: string;
-  detail: string;
-  altHint: string;
-  rows: { metric: string; actual: string; alt: string }[];
+ route:'military'|'diplomatic'|'failed'|'unknown';
+ routeLabel:string; detail:string; altHint:string; comparisonLabel:string;
+ metrics:TutorialMetrics|null;
+ rows:{metric:string; actual:string; alt:string}[];
 }
 
-export function tutorialDebrief(g:Game):TutorialDebrief|null{
- const s=g.story;
- if(!s||s.id!=='tutorial')return null;
- const [city,pass]=s.landmarks,n=g.nations[g.player],other=s.partner;
- const captured=g.world.regions[pass]?.owner===g.player;
- const troops=n.armies.reduce((sum,a)=>sum+a.troops,0);
- const rel=n.relations[other]??0;
- const routeLabel=captured?'据关转运（武力夺关）':'缔约通粮（外交借道）';
- const detail=`${routeLabel}：第 ${g.turn} 季结案 · 剩余兵力 ${troops} 人 · 国库 ${n.gold} 金 · ${g.world.regions[city]?.name??'京畿'}存粮 ${g.provinces[city]?.food??0} · 与${g.world.countries[other]?.name??'邻国'}关系 ${rel}。`;
- const altHint=captured
-  ?'另一种做法：在「外交」与石梁签「通行」或「通商」约，一兵不损即可借道送粮。'
-  :'另一种做法：选中京畿军团直接点击石门关，试着强攻夺关并控制粮道咽喉。';
- const rows=[
-  {metric:'动用兵力 / 损耗',actual:captured?`强攻夺关，余 ${troops} 兵`:`零损借道，保留 ${troops} 兵`,alt:captured?'一兵不损即可通粮':'硬攻石门关损兵约 20–40 人'},
-  {metric:'国库与京畿存粮',actual:`${n.gold} 金 / 存粮 ${g.provinces[city]?.food??0}`,alt:captured?'省下军饷行军粮耗':'多得一座关隘防区及仓储'},
-  {metric:'石梁外交关系',actual:`关系 ${rel}`,alt:captured?'可签通行/通商并维持友善交情':'关系大幅下降并进入交战状态'},
+function tutorialRoute(s:Story):TutorialDebrief['route'] {
+ if(s.ending.startsWith('据关转运'))return 'military';
+ if(s.ending.startsWith('缔约通粮'))return 'diplomatic';
+ if(s.ending.startsWith('期限已至')||s.ending.startsWith('失都'))return 'failed';
+ return 'unknown';
+}
+
+export function inheritTutorialComparison(previous:Game,fresh:Game):void {
+ const from=previous.story,to=fresh.story;
+ if(from?.id!=='tutorial'||to?.id!=='tutorial'||previous.modified||fresh.modified||!from.tutorialOpening||
+    from.tutorialOpening!==to.tutorialOpening||fresh.turn!==1||to.ended)return;
+ const scores={...from.tutorialComparison};
+ const route=tutorialRoute(from);
+ if(from.ended&&(route==='military'||route==='diplomatic')&&from.tutorialResult) scores[route]={...from.tutorialResult};
+ if(Object.keys(scores).length)to.tutorialComparison=scores;
+}
+
+function tutorialValues(m:TutorialMetrics,route:TutorialDebrief['route']):string[] {
+ const method=route==='military'?'强攻夺关，':route==='diplomatic'&&m.battleLosses===0&&m.supplyLosses===0?'零损借道，':'';
+ const amount=(value:number|null,unit:string)=>value===null?'未记录':value+' '+unit;
+ return [
+  method+'战损 '+amount(m.battleLosses,'人')+'，缺粮减员 '+amount(m.supplyLosses,'人')+'，余 '+m.remainingTroops+' 兵',
+  '第 '+m.completedTurn+' 季，运抵 '+amount(m.deliveredGrain,'粮')+'；国库 '+m.gold+' 金，京畿存粮 '+m.cityFood,
+  '关系 '+m.relation,
  ];
- return {routeLabel,detail,altHint,rows};
+}
+
+export function tutorialDebrief(g:Game):TutorialDebrief|null {
+ const s=g.story;
+ if(s?.id!=='tutorial'||!s.ended)return null;
+ const route=tutorialRoute(s), m=s.tutorialResult??null;
+ const routeLabel={military:'据关转运（武力夺关）',diplomatic:'缔约通粮（外交借道）',failed:'粮道未竟',unknown:'教学结案'}[route];
+ const opposite=route==='military'?'diplomatic':route==='diplomatic'?'military':null;
+ const altMetrics=opposite?s.tutorialComparison?.[opposite]:undefined;
+ const altName=opposite==='diplomatic'?'外交借道':'武力夺关';
+ const actual=m?tutorialValues(m,route):['旧档未记录','旧档未记录','旧档未记录'];
+ const alt=altMetrics&&opposite?tutorialValues(altMetrics,opposite):['观察交锋损失与存留兵力','比较送粮用时、粮数及国库','观察结案时与石梁的关系'];
+ const detail=m?'第 '+m.completedTurn+' 季结案，'+s.ending+'。':'旧存档保留了结局文字，结案时的数值没有记录。';
+ const altHint=altMetrics?'对照数据来自同一开局最近一次成功通关。':
+  route==='military'?'同图重试可签通行或通商约，比较两条路线的实际代价。':
+  route==='diplomatic'?'同图重试可强攻夺关，比较两条路线的实际代价。':'可同图重试，通过外交借道或出兵夺关恢复粮道。';
+ const labels=['动用兵力 / 损耗','季数、运粮与国库','石梁外交关系'];
+ return {route,routeLabel,metrics:m,detail,altHint,comparisonLabel:altMetrics?altName+'实绩':'重试观察项',
+  rows:labels.map((metric,i)=>({metric,actual:actual[i],alt:alt[i]}))};
 }
 export function storyObjectives(g:Game):Objective[]{
  const s=g.story;if(!s)return [];
@@ -242,15 +278,30 @@ export function storyObjectives(g:Game):Objective[]{
  if(s.id==='changping'){
   const frontTroops=n.armies.filter(a=>a.region===pass).reduce((sum,a)=>sum+a.troops,0);
   const capitalDefenders=n.armies.filter(a=>a.region===city&&a.defending).reduce((sum,a)=>sum+a.troops,0);
+  const returned=n.armies.filter(a=>a.region===city&&a.defending).reduce((sum,a)=>sum+(a.frontlineTroops??0),0);
   return [val('守线：保有前线并与援国通商',Number(g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['trade','alliance'])),1,[pass,source]),
    val('守线：援粮每季至少8单位抵达前线',s.delivered,3,[source,city,pass]),val('保民：保全至少八成半人口',population(g),Math.ceil(s.initialPopulation*.85),[city]),
-   val('保民：撤回前线兵力、都城驻防≥120并安置户籍',frontTroops===0&&capitalDefenders>=120?c.evacuated??0:0,120,[pass,city])];
+   val('保民：都城驻防中来自前线的兵员',returned,120,[pass,city]),
+   val('保民：清空前线驻军（尚余'+frontTroops+'人）并在都城驻防120人',frontTroops===0?capitalDefenders:0,120,[pass,city]),
+   val('保民：护送民户至都城',c.evacuated??0,120,[pass,city])];
  }
  return [val('固本：农政水利合计两级且都城建学',Math.min(2,n.tech[0]+n.tech[1])+Math.min(1,g.provinces[city].buildings.school),3,[city,pass]),
   val('固本：盟约维系且前线有粮达三季',g.world.regions[pass].owner===g.player&&hasPact(g,g.player,s.partner,['alliance'])&&c.choices.envoy?c.supplied:0,3,[pass,second]),
   val('进取：控制'+g.world.regions[source].name,Number(g.world.regions[source].owner===g.player),1,[source]),val('进取：积存军粮',n.grain,260,[pass])];
 }
-function finish(g:Game,text:string,outcome:EndingOutcome='victory'){const s=g.story!;s.ended=true;s.ending=text;g.victory=text;g.outcome=outcome;g.report.push(text+'。可继续经营本局。');}
+function finish(g:Game,text:string,outcome:EndingOutcome='victory'){
+ const s=g.story!;
+ if(s.id==='tutorial'){
+  const n=g.nations[g.player],log=s.tutorialTracking;
+  if(g.modified)delete s.tutorialComparison;
+  s.tutorialResult={completedTurn:g.turn,deliveredGrain:log?.deliveredGrain??null,
+   battleLosses:log?.battleLosses??null,supplyLosses:log?.supplyLosses??null,
+   remainingTroops:n.armies.reduce((sum,a)=>sum+a.troops,0),gold:n.gold,
+   cityFood:g.provinces[s.landmarks[0]].food,relation:n.relations[s.partner]};
+  delete s.tutorialTracking;
+ }
+ s.ended=true;s.ending=text;g.victory=text;g.outcome=outcome;g.report.push(text+'。可继续经营本局。');
+}
 function reliefShipment(g:Game,s:Story,c:Chronicle){
  const [city,gate,source]=s.landmarks,nation=g.nations[g.player];
  if(s.id!=='tutorial' && !c.choices[s.id==='duhai'?'charter':'breach'])return;
@@ -266,7 +317,14 @@ function reliefShipment(g:Game,s:Story,c:Chronicle){
  if(chosen.kind==='province')g.provinces[chosen.id].food-=chosen.amount;
  else g.nations[owner].grain-=chosen.amount;
  g.provinces[city].food+=chosen.amount;s.delivered++;c.reliefTurn=g.turn;
- g.report.push(g.world.regions[chosen.id].name+(chosen.kind==='treasury'?'国仓':'')+'送粮 '+chosen.amount+' 至'+g.world.regions[city].name+'，粮款 '+payment+' 金、运费 '+freight+' 金。');
+ const summary=g.world.regions[chosen.id].name+(chosen.kind==='treasury'?'国仓':'')+'送粮 '+chosen.amount+' 至'+g.world.regions[city].name+'，粮款 '+payment+' 金、运费 '+freight+' 金。';
+ g.report.push(summary);
+ if(s.id==='tutorial'){
+  if(s.tutorialTracking)s.tutorialTracking.deliveredGrain+=chosen.amount;
+  const route=[...supplyRoute(g,g.player,gate,chosen.id).reverse(),...supplyRoute(g,g.player,city,gate).reverse().slice(1)];
+  recordSeasonEvent(g,{kind:'governance',subkind:'trade',actorNation:chosen.owner,targetNation:g.player,from:chosen.id,region:city,
+   route,amount:chosen.amount,major:true,title:'赈粮抵达'+g.world.regions[city].name,summary,delta:'运抵 '+chosen.amount+' 粮'});
+ }
 }
 export function advanceStory(g:Game,alliedGrain=0){
  const s=g.story!,n=g.nations[g.player],[city,pass]=s.landmarks,c=chronicle(s,g.turn);
@@ -284,16 +342,21 @@ export function advanceStory(g:Game,alliedGrain=0){
  if(s.id==='changping'&&c.choices.evacuation==='escort'&&(c.evacuated??0)<120){
   const origin=g.world.regions[pass].owner===g.player?pass:g.world.regions.find(r=>r.owner===g.player&&r.id!==city&&r.neighbors.includes(city))?.id;
   if(origin!==undefined&&reachable(g,city,origin)&&n.grain>=6){
-   const people=Math.max(0,Math.min(40,g.provinces[origin].population-80));
+   const people=Math.max(0,Math.min(40,120-(c.evacuated??0),g.provinces[origin].population-80));
    if(people){n.grain-=6;g.provinces[origin].population-=people;g.provinces[city].population+=people;
-    c.evacuated=(c.evacuated??0)+people;g.report.push('护送'+people+'名民户抵都，消耗6粮。');}
-  }
+    c.evacuated=(c.evacuated??0)+people;g.report.push('从'+g.world.regions[origin].name+'护送'+people+'名民户抵都，消耗6粮。');}
+   else g.report.push('本季未能迁民：起点须保留80名居民。');
+  }else if(n.grain<6)g.report.push('本季未能迁民：护送需6粮，国仓仅余'+n.grain+'。');
+  else g.report.push('本季未能迁民：没有连通都城的本国迁出地。');
  }
  if(s.id==='changping'&&alliedGrain>0){
   if(g.world.regions[pass].owner===g.player&&reachable(g,city,pass)){
    const sent=Math.min(alliedGrain,n.grain);n.grain-=sent;g.provinces[pass].food+=sent;
    if(sent>=8)s.delivered++;g.report.push('本季援粮 '+sent+' 运抵'+g.world.regions[pass].name+'。');
-  }else g.report.push('援粮已入国库，前线粮道中断，本季未能送达。');
+  }else {
+   const cause=g.world.regions[pass].owner!==g.player?'前线城池已易主':g.provinces[pass].disaster?.kind==='洪水'?'前线洪水封路':'都城至前线粮道中断';
+   g.report.push('本季购入援粮 '+alliedGrain+' 已入国库，'+cause+'，本季未能送达。');
+  }
  }
  if(s.id==='tutorial'||s.id==='duhai'||(s.id==='jiuchuan'&&s.chapter===1))reliefShipment(g,s,c);
  if(s.id==='jiuchuan'&&s.chapter===1&&c.reliefTurn!==g.turn&&c.ch1TradeTurn===g.turn&&(c.ch1TradeGrain??0)>=12&&reachable(g,city,pass)&&n.grain>=12){
@@ -310,12 +373,21 @@ export function advanceStory(g:Game,alliedGrain=0){
   g.report.push(s.chapter===2?'第二章·开关。商队要求连续三季经指定关隘交割，共计三十六单位。':'第三章·会盟。前章的通商、毁约与用兵，决定诸侯如何赴会。');
  }else if(s.id==='changping'){
   if(c.choices.command&&c.choices.aid&&met(0)&&met(1)){finish(g,'战场持守：外援接济；国家结局：前线军民得以休养');return;}
-  if(met(2)&&met(3)){finish(g,'战场收缩：撤守都畿；国家结局：迁回户籍与主力得以保全');return;}
+  if(met(2)&&met(3)&&met(4)&&met(5)){finish(g,'战场收缩：撤守都畿；国家结局：迁回户籍与主力得以保全');return;}
  }else if(s.id==='dingzu'){
   if(met(0)&&met(1)){finish(g,(s.adapted?'结盟固本':'联吴固本')+'：前线得粮，盟使归国，学政兴盛');return;}
   if(c.choices.transport&&met(2)&&met(3)){finish(g,'粮足边定：前方据点纳入国境');return;}
  }else if((s.id==='tutorial'||s.id==='duhai')&&goals.every((_,i)=>met(i))){
   finish(g,(g.world.regions[pass].owner===g.player?'据关转运':'缔约通粮')+'：救济粮如期抵达');return;
  }
- if(!s.ended&&g.turn>=s.deadline)finish(g,'期限已至：'+storyTitles[s.id]+'未能达成目标','defeat');
+ if(!s.ended&&g.turn>=s.deadline){
+  let ending='期限已至：'+storyTitles[s.id]+'未能达成目标';
+  if(s.id==='changping'){
+   const missing=goals.filter(goal=>goal.current<goal.target).map(goal=>goal.text+' '+goal.current+'/'+goal.target);
+   if(!c.choices.command)missing.push('尚未议定驻军方略');
+   if(!c.choices.aid)missing.push('尚未议定援粮条件');
+   if(missing.length)ending+='。两条路线尚缺的条件：'+missing.join('；');
+  }
+  finish(g,ending,'defeat');
+ }
 }

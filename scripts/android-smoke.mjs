@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { probeWebView, tapWebView } from './webview-probe.mjs';
+import { probeWebView, tapWebView, tutorialCheckpoint } from './webview-probe.mjs';
 const pkg = process.env.ATLAS_TEST_PACKAGE || 'code.yslab.atlas';
 const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', timeout: 60000 }).trim();
 assert.equal(adb('shell', 'getprop', 'ro.kernel.qemu'), '1', '请指定测试模拟器');
@@ -83,6 +83,60 @@ const resume = async () => {
   await tap(/继续.*[·・]/);
   await find(/下一季/);
 };
+async function checkTutorialRoutes() {
+  const touch = action => tapWebView(pkg, action);
+  async function checkpoint(message, predicate) {
+    const deadline = Date.now() + 6000;
+    let state;
+    do {
+      state = await tutorialCheckpoint(pkg);
+      if (state && predicate(state)) return state;
+      await sleep(120);
+    } while (Date.now() < deadline);
+    assert.fail(message + '：' + JSON.stringify(state));
+  }
+  async function finishRoute(ordered) {
+    let state = ordered;
+    while (!state.ending && state.turn <= 8) {
+      const turn = state.turn;
+      // The pending-orders banner also offers next-turn; choose the permanent HUD button.
+      await touch('下一季 ›');
+      state = await checkpoint('推进后应写入新的季度', s => s.turn === turn + 1);
+    }
+    assert.ok(state.delivered > 0, '京畿应实际收到赈粮');
+    assert.ok(state.ending, '第八季结束前应产生石门结局');
+    assert.ok((await probeWebView(pkg)).bodyText.includes(state.ending), '结局须呈现在屏幕上');
+    return state;
+  }
+  await touch('pause');
+  await touch('to-title');
+  await touch('tutorial-menu');
+  await touch('tutorial');
+  await touch('start-game');
+  const opening = await checkpoint('进入石门初始局', s => s.turn === 1 && !s.ending);
+  await touch('tutorial-passage');
+  await touch('tutorial-sign-passage');
+  const peaceful = await finishRoute(await checkpoint('玩家签发通行条约', s => s.passage));
+  assert.match(peaceful.ending, /缔约通粮/);
+  assert.notEqual(peaceful.gateOwner, peaceful.player);
+  const firstRows = (await probeWebView(pkg)).tutorialRows;
+  assert.ok(firstRows && firstRows.length === 4 && firstRows[0][2] === '重试观察项', '首次结局应列出三项实绩和重试观察项');
+  assert.match(firstRows[2][1], /运抵 [1-9]\d* 粮/);
+  await touch('retry-story');
+  const retry = await checkpoint('同图重新开始第一季', s => s.turn === 1 && !s.ending);
+  assert.deepEqual(retry, opening, '重试应恢复相同种子、疆界、驻军、粮仓和初始外交状态');
+  await touch('tutorial-march');
+  await touch('confirm-dispatch');
+  const military = await finishRoute(await checkpoint('军令应指向石门关', s => s.marching));
+  assert.match(military.ending, /据关转运/);
+  assert.equal(military.gateOwner, military.player);
+  const secondRows = (await probeWebView(pkg)).tutorialRows;
+  assert.ok(secondRows && secondRows[0][2] === '外交借道实绩', '夺关结局应显示此前借道路线的实绩');
+  assert.deepEqual(secondRows.slice(1).map(r => [r[0], r[2]]), firstRows.slice(1).map(r => [r[0], r[1]]),
+    '重试后的对照列应逐项等于首次结案显示的真实结果');
+  assert.match(secondRows[1][1], /强攻夺关，战损 [1-9]\d* 人/);
+  console.log('API 35 石门双路线：同种子签约借道和派军夺关均已实送赈粮并显示各自结局');
+}
 const [apk, upgrade] = process.argv.slice(2);
 assert.ok(apk, '需要待测 APK');
 const debugApi35 = pkg.endsWith('.debug') && adb('shell','getprop','ro.build.version.sdk') === '35';
@@ -138,6 +192,7 @@ if (debugApi35 && !upgrade) {
   await resume();
   await find(expectedQuarter, true);
   console.log('API 35 断网存档槽：第二季手动存档与第三季自动档独立，重启读取后第二季可再次续玩');
+  await checkTutorialRoutes();
 }
 if (upgrade) {
   adb('shell', 'am', 'force-stop', pkg);

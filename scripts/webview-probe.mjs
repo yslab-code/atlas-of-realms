@@ -68,24 +68,44 @@ function snapshot(){
  });
  const score=document.querySelector('#atlas-score');
  const music=score?{position:score.currentTime,paused:score.paused,source:score.currentSrc,error:score.error?.code}:null;
- return {readyState:document.readyState,location:location.href,bodyText:document.body?.innerText??'',viewport,dpr:devicePixelRatio,buttons,music};
+ const table=document.querySelector('dialog[open] .debrief-table');
+ const tutorialRows=table?Array.from(table.rows,r=>Array.from(r.cells,c=>c.innerText.trim())):null;
+ return {readyState:document.readyState,location:location.href,bodyText:document.body?.innerText??'',viewport,dpr:devicePixelRatio,buttons,music,tutorialRows};
 }
 async function evaluate(cdp,fn,arg){
  const expression='('+fn.toString()+')('+(arg===undefined?'':JSON.stringify(arg))+')';
- const reply=await cdp.send('Runtime.evaluate',{expression,returnByValue:true});
+ const reply=await cdp.send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
  if(reply.exceptionDetails)throw Error(reply.exceptionDetails.exception?.description||reply.exceptionDetails.text);
  return reply.result.value;
 }
 export async function probeWebView(packageName){
  return withPage(packageName,cdp=>evaluate(cdp,snapshot));
 }
+// Read the same persisted checkpoint the title screen would resume after the UI actions.
+export async function tutorialCheckpoint(packageName){
+ return withPage(packageName,cdp=>evaluate(cdp,async ()=>{
+  const {savedGames}=await import(new URL('save.js',document.baseURI).href);
+  const g=savedGames().current;
+  if(g?.story?.id!=='tutorial')return null;
+  const [city,gate]=g.story.landmarks;
+  const owner=g.world.regions[gate].owner;
+  return {seed:g.world.seed,turn:g.turn,player:g.player,gateOwner:owner,
+   passage:g.treaties.some(t=>t.kind==='passage'&&((t.a===g.player&&t.b===owner)||(t.b===g.player&&t.a===owner))),
+   marching:g.nations[g.player].armies.some(a=>a.target===gate),
+   cityFood:g.provinces[city].food,delivered:g.story.delivered,ending:g.story.ending??'',
+   territories:g.world.regions.map(r=>r.owner),garrisons:g.nations.map(n=>n.armies.map(a=>[a.region,a.troops]))};
+ }));
+}
 // Selects an exact action, test ID, or normalized accessible name. Returns the touched control.
 export async function tapWebView(packageName,control){
  if(typeof control!=='string'||!control)throw Error('请提供按钮 action、testId 或完整名称');
  return withPage(packageName,async cdp=>{
   const matches=buttons=>buttons.filter(b=>!b.disabled&&b.hit&&(b.action===control||b.testId===control||b.name===control));
-  let candidates=matches((await evaluate(cdp,snapshot)).buttons);
-  if(!candidates.length){
+  let candidates=[];
+  const deadline=Date.now()+4000;
+  do{
+   candidates=matches((await evaluate(cdp,snapshot)).buttons);
+   if(candidates.length)break;
    // A small landscape viewport may show only the first card in the scrollable dialog.
    // Scroll a unique real button into view, then require the usual hit test and touch input.
    const scrolled=await evaluate(cdp,key=>{
@@ -97,7 +117,8 @@ export async function tapWebView(packageName,control){
     return true;
    },control);
    if(scrolled)candidates=matches((await evaluate(cdp,snapshot)).buttons);
-  }
+   if(!candidates.length)await delay(100);
+  }while(!candidates.length&&Date.now()<deadline);
   if(candidates.length!==1)throw Error('可点击的匹配控件有 '+candidates.length+' 个：'+control);
   const button=candidates[0];
   await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...button.center,id:1,radiusX:2,radiusY:2,force:1}]});

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { generateWorld } from '../dist/world.js';
-import { createGame } from '../dist/rules.js';
+import { createGame, endTurn } from '../dist/rules.js';
 
 function installBrowserGlobals(t, globals) {
   for (const [name, value] of Object.entries(globals)) {
@@ -69,6 +69,59 @@ test('关闭演出、切换地图和隐藏页面会清理旧提示，近景装�
   doc.visibilityState = 'visible';
   doc.dispatchEvent(new Event('visibilitychange'));
   assert.ok(frames > before);
+});
+
+test('密集季末保留玩家战果、商运实际路线和原顺序，各档演出产生同一份战局', async (t) => {
+  const document = Object.assign(new EventTarget(), { hidden: false, documentElement: { dataset: {} } });
+  installBrowserGlobals(t, { document });
+  const { AtlasMap } = await import('../dist/atlas-map.js');
+  const { setMotionMode } = await import('../dist/prefs.js');
+  const map = Object.create(AtlasMap.prototype);
+  map.cues = [];
+  map.invalidate = () => {};
+  t.after(() => setMotionMode('full'));
+  const base = createGame(generateWorld({ size: 16, nations: 3, seed: 3253 }), { player: 0, victory: 'sandbox' });
+  const expected = structuredClone(base);
+  endTurn(expected);
+  const ordinary = Array.from({ length: 19 }, (_, i) => ({ kind: 'march', region: i % 16, label: '进驻' + i }));
+  const delivery = { kind: 'trade', region: 7, route: [0, 3, 7], label: '入仓', isPlayerInvolved: true };
+  const battle = { kind: 'battle', region: 3, label: '交锋', isPlayerInvolved: true, major: true };
+  const capture = { kind: 'capture', region: 3, label: '失守', isPlayerInvolved: true, major: true, playerWon: false };
+  const cues = [...ordinary, delivery, battle, capture];
+  const fullDurations = new Map();
+  for (const mode of ['full', 'fast', 'major', 'off']) {
+    const g = structuredClone(base);
+    endTurn(g);
+    map.live = g;
+    setMotionMode(mode);
+    map.triggerCues(cues);
+    if (mode === 'off') {
+      assert.equal(map.hasActiveCues(), false);
+    } else {
+      assert.deepEqual(map.cues.slice(-2).map(c => c.label), ['交锋', '失守']);
+      if (mode === 'major') {
+        assert.equal(map.cues.length, 2);
+      } else {
+        assert.equal(map.cues.length, 14);
+        assert.deepEqual(map.cues.find(c => c.kind === 'trade').route, [0, 3, 7]);
+        assert.equal(map.cues.at(-1).playerWon, false);
+        const ranges = { march: [300, 700], trade: [300, 800], battle: [400, 800], capture: [300, 600] };
+        for (const cue of map.cues) {
+          const [min, max] = ranges[cue.kind];
+          assert.ok(cue.duration >= min && cue.duration <= max);
+          if (mode === 'full') fullDurations.set(cue.kind, cue.duration);
+          else assert.ok(cue.duration < fullDurations.get(cue.kind));
+        }
+        assert.ok(map.cues.at(-1).started - map.cues[0].started < 500);
+      }
+    }
+    map.skipCues();
+    assert.deepEqual(g, expected);
+  }
+  setMotionMode('full');
+  document.hidden = true;
+  map.triggerCues(cues);
+  assert.equal(map.hasActiveCues(), false, '隐藏时才提交的演出也不可滞留至恢复前台');
 });
 
 test('后台或页面离开立即终止已排定的合成音，前台按偏好重建环境声', async (t) => {

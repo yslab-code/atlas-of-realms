@@ -26,7 +26,7 @@ function audience(g:Game):Decision|null{
     ...(stationed?[choice('levy',historical?'改用赵括':'提拔前军都尉','更换前军主将，就地征30丁补员，前线民心−8；敌军接壤时当季主动出击。',{},()=>{
      const a=n.armies.find(a=>a.region===gate);
      if(!a)return;
-     if(front.population>110){a.troops+=30;front.population-=30;}
+     if(front.population>110){a.troops+=30;a.frontlineTroops=(a.frontlineTroops??0)+30;front.population-=30;}
      for(const t of n.talents)if(t.role==='general'&&t.target===a.id){t.role='idle';t.target=-1;}
      n.talents.push({id:n.nextTalent++,name:historical?'赵括':'前军都尉',focus:'military',skill:3,role:'general',target:a.id,retire:g.turn+48});
      const foe=g.world.regions[gate].neighbors.find(i=>atWar(g,g.player,g.world.regions[i].owner)&&openEdge(g,gate,i))??g.world.regions[gate].neighbors.find(i=>atWar(g,g.player,g.world.regions[i].owner));

@@ -4,7 +4,7 @@ import {planFront, desiredArmySize, planDiplomacy} from './strategy.js';
 import {difficultyNames, ensureLeaders, effectiveDifficulty, type ConductStyle, type Difficulty, type LeaderGoal, type LeaderProfile} from './leaders.js';
 export {atWar, coalitionTargets, diplomaticStatus, embassyContactBonus, personality, reputation, traitDescription, warScore, type War, type WarGoal} from './diplomacy.js';
 export {difficultyNames, effectiveDifficulty, ensureLeaders, leaderIntentSummary, publicObservation, type ConductStyle, type Difficulty, type LeaderGoal, type LeaderProfile} from './leaders.js';
-import {decideStory, advanceStory, makeStory, recordStoryTrade, storyObjectives, type Story, type StoryId} from './stories.js';
+import {chronicle, decideStory, advanceStory, makeStory, recordStoryTrade, storyObjectives, type Story, type StoryId} from './stories.js';
 import {advanceChallenge, challengeObjectives} from './challenges.js';
 
 export type Resource = 'gold'|'grain'|'goods'|'research';
@@ -38,7 +38,14 @@ export type LegionKind = 'infantry'|'cavalry'|'archer'|'navy';
 export interface Army {
   id:number;region:number;troops:number;target:number|null;defending:boolean;against?:number;lockedUntil?:number;
   originRegion?:number;parentArmy?:number;dispatchedTurn?:number;movedSteps?:number;sieging?:number;harassing?:number;
-  kind?:LegionKind;veterancy?:number;morale?:number;fatigue?:number;actedTurn?:number;
+  frontlineTroops?:number;kind?:LegionKind;veterancy?:number;morale?:number;fatigue?:number;actedTurn?:number;
+}
+// Keep the Changping frontline contingent with the soldiers when formations change size.
+function detachTroops(army:Army,count:number){
+ const frontline=army.frontlineTroops?Math.round(army.frontlineTroops*count/army.troops):0;
+ if(frontline)army.frontlineTroops!-=frontline;
+ army.troops-=count;
+ return frontline;
 }
 export interface NationPolicies {
   military?:'standard'|'rotation'|'conscription';
@@ -159,6 +166,7 @@ export interface SeasonEvent {
   playerWon?:boolean;
   route?:number[];
   losses?:{attacker:number;defender:number};
+  amount?:number;
   major:boolean;title:string;summary:string;region?:number;from?:number;delta?:string;factors?:string[];
 }
 export interface HistorySnapshot {
@@ -387,6 +395,13 @@ export function createGame(source:World,options:Options):Game {
    }
   }
  }
+ if(g.story?.id==='tutorial'){
+  const opts=world.options;
+  // Only compare runs started on the same map with the same opening diplomacy and AI settings.
+  g.story.tutorialOpening=JSON.stringify([world.version,world.seed,opts.kind,opts.style,opts.size,opts.nations,
+   opts.landRatio,opts.scenario,g.player,g.mode,g.disasterRate,g.story.adapted,g.aiDifficulty,
+   g.nations.map(n=>[n.leader?.difficulty,n.relations]),g.treaties,g.wars]);
+ }
  return g;
 }
 export function isGame(x:unknown):x is Game {
@@ -604,11 +619,20 @@ export function addChronicle(g:Game,kind:ChronicleEntry['kind'],title:string,tex
  (g.chronicleLog??=[]).push({turn:g.turn,year:1+Math.floor((g.turn-1)/4),season:seasons[(g.turn-1)%4],kind,title,text,regions});
  if(g.chronicleLog.length>120)g.chronicleLog.splice(0,g.chronicleLog.length-120);
 }
+export function seasonEventPriority(e:SeasonEvent){
+ return Number(e.major)*8+Number(!!e.isPlayerInvolved)*4+(e.kind==='capture'?2:e.kind==='battle'?1:0);
+}
 export function recordSeasonEvent(g:Game,ev:SeasonEvent){
  const list=(g.seasonEvents??=[]);
- if(list.length>=28)return;
  const involved=ev.isPlayerInvolved??(ev.actorNation===g.player||ev.targetNation===g.player);
- list.push({...ev,turn:ev.turn??g.turn,...(involved?{isPlayerInvolved:true}:{})});
+ const event={...ev,turn:ev.turn??g.turn,isPlayerInvolved:involved};
+ if(list.length>=28){
+  let least=0;
+  for(let i=1;i<list.length;i++)if(seasonEventPriority(list[i])<seasonEventPriority(list[least]))least=i;
+  if(seasonEventPriority(event)<=seasonEventPriority(list[least]))return;
+  list.splice(least,1);
+ }
+ list.push(event);
 }
 export interface CombatPreview{
  ok:boolean;
@@ -985,7 +1009,10 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   if(p.population-a.amount<200||n.gold<goldNeed||n.goods<goodsNeed)return no('征募需要 '+goldNeed+' 金、'+goodsNeed+' 物资，并至少保留 200 平民');
   if(apply){p.population-=a.amount;n.gold-=goldNeed;n.goods-=goodsNeed;
    const army=n.armies.find(v=>v.region===a.region&&v.target===null&&(!a.kind||(v.kind??'infantry')===kind))||(!a.kind?n.armies.find(v=>v.region===a.region&&v.target===null):undefined);
-   if(army)army.troops+=a.amount;else n.armies.push({id:n.nextArmy++,region:a.region,troops:a.amount,target:null,defending:true,kind});}
+   const recruited=army??{id:n.nextArmy++,region:a.region,troops:0,target:null,defending:true,kind};
+   recruited.troops+=a.amount;
+   if(actor===g.player&&g.story?.id==='changping'&&!g.story.ended&&a.region===g.story.landmarks[1])recruited.frontlineTroops=(recruited.frontlineTroops??0)+a.amount;
+   if(!army)n.armies.push(recruited);}
   return ok('征募'+legionKindNames[kind]+' '+a.amount+' 人，等量人口转入军队（耗 '+goldNeed+' 金'+(barracks?`〔兵营减费 ${barracks*8}%〕`:'')+(discount>0?`〔军制/诏令省费 ${Math.round(discount*100)}%〕`:'')+'、'+goodsNeed+' 物资）');}
  case 'retrainArmy':{
   const army=n.armies.find(v=>v.id===a.army);
@@ -1006,6 +1033,8 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   const soldiers=others.reduce((s,v)=>s+v.troops,0);
   if(apply){
    const ids=new Set(others.map(v=>v.id));lead.troops+=soldiers;
+   const frontline=others.reduce((sum,v)=>sum+(v.frontlineTroops??0),0);
+   if(frontline)lead.frontlineTroops=(lead.frontlineTroops??0)+frontline;
    n.armies=n.armies.filter(v=>!ids.has(v.id));
    for(const t of n.talents)if(t.role==='general'&&ids.has(t.target)){t.role='idle';t.target=-1;}
   }
@@ -1089,7 +1118,7 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
   const p=g.provinces[army.region],rName=g.world.regions[army.region].name;
   if(apply){
    p.population=limit(p.population+a.amount,80,12000);
-   army.troops-=a.amount;
+   detachTroops(army,a.amount);
    if(army.troops<=0){
     n.armies=n.armies.filter(v=>v.id!==army.id);
     for(const t of n.talents)if(t.role==='general'&&t.target===army.id){t.role='idle';t.target=-1;}
@@ -1118,9 +1147,9 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
     army.target=a.target;army.against=owner;army.defending=false;
     army.originRegion=army.region;army.dispatchedTurn=g.turn;army.movedSteps=0;
    }else{
-    army.troops-=a.amount;
+    const frontline=detachTroops(army,a.amount);
     n.armies.push({
-     id:n.nextArmy++,region:army.region,troops:a.amount,target:a.target,against:owner,defending:false,
+     id:n.nextArmy++,region:army.region,troops:a.amount,...(frontline?{frontlineTroops:frontline}:{}),target:a.target,against:owner,defending:false,
      originRegion:army.region,parentArmy:army.id,dispatchedTurn:g.turn,movedSteps:0,
      ...(army.kind?{kind:army.kind}:{}),...(army.veterancy?{veterancy:army.veterancy}:{}),
      ...(army.morale!==undefined?{morale:army.morale}:{}),...(army.fatigue?{fatigue:army.fatigue}:{}),
@@ -1141,6 +1170,7 @@ function act(g:Game,a:Action,actor:number,apply:boolean,consent=false):Result {
      n.armies.find(v=>v.id!==army.id&&v.region===army.region&&v.target===null);
     if(mother){
      mother.troops+=army.troops;
+     if(army.frontlineTroops)mother.frontlineTroops=(mother.frontlineTroops??0)+army.frontlineTroops;
      n.armies=n.armies.filter(v=>v.id!==army.id);
     }else{
      army.target=null;delete army.against;army.defending=true;
@@ -1807,15 +1837,14 @@ function runAutoGovern(g:Game,id:number,land:number[]){
    if((p.cityTier??0)<buildingMinTier(b,cur+1))continue;
    const cost=buildingCost(b);
    if(!goldOk(cost.gold)||!goodsOk(cost.goods))continue;
-   const imp=previewBuildingImpact(g,id,rid,b);
-   if(imp.worth.includes('边际收益均为 0')||imp.summary.includes('上限'))continue;
+   if(b==='school'&&schoolsTot>=6)continue;
    let sc=w-cur*3;
    if(b==='warehouse'){
+    const imp=previewBuildingImpact(g,id,rid,b);
     if(imp.worth.includes('多留 0'))sc-=12;
     else sc+=8;
    }else if(b==='farm'&&foodBal<0)sc+=10;
    else if(b==='fort'||b==='barracks'||b==='embassy'){sc+=isBorder?8:-6;}
-   else if(b==='school'&&schoolsTot>=6)sc-=20;
    else if(b==='market'&&(reg.port||reg.hub))sc+=5;
    else if(b==='post'&&foodBal>8&&reg.neighbors.some(nb=>g.world.regions[nb].owner===id&&g.provinces[nb].food<15))sc+=9;
    if(sc>6)candidates.push({region:rid,building:b,score:sc});
@@ -2014,7 +2043,14 @@ function settleTrade(g:Game,t:Trade,commerceBonusPaid?:Set<number>){
    if(s&&!s.ended){
     if(s.id==='changping'&&g.player===t.buyer&&s.partner===t.seller&&t.resource==='grain')alliedGrain=t.amount;
    }
-   if(t.buyer===g.player||t.seller===g.player)g.report.push('商队交割'+(t.resource==='grain'?'粮食':'物资')+t.amount+'，单价 '+unit+' 金，货款 '+price+' 金，运费 '+freight+' 金。');
+   if(t.buyer===g.player||t.seller===g.player){
+    const goods=t.resource==='grain'?'粮食':'物资';
+    const summary='商队交割'+goods+t.amount+'，单价 '+unit+' 金，货款 '+price+' 金，运费 '+freight+' 金。';
+    g.report.push(summary);
+    const route=t.route.slice().reverse();
+    recordSeasonEvent(g,{kind:'diplomacy',subkind:'trade',actorNation:t.seller,targetNation:t.buyer,major:false,
+     title:'商队交割',summary,from:route[0],region:route[route.length-1],route,amount:t.amount,delta:goods+' '+t.amount});
+   }
   }else if(t.buyer===g.player||t.seller===g.player)g.report.push('商队未成交：买方货款或卖方库存不足。');
  }t.remaining--;return alliedGrain;
 }
@@ -2066,7 +2102,8 @@ export function evacuateStrandedArmies(g:Game,a?:number,b?:number){
     brief(g,id,'过境通路变动，滞留'+fromName+'的军团沿合法通路撤回'+g.world.regions[retreat].name+'。');
    }else{
     const lost=Math.min(army.troops-1,Math.floor(army.troops*.15));
-    army.troops-=lost;army.region=home;army.target=null;army.defending=true;
+    if(id===g.player&&g.story?.tutorialTracking)g.story.tutorialTracking.battleLosses+=lost;
+    detachTroops(army,lost);army.region=home;army.target=null;army.defending=true;
     brief(g,id,'滞留'+fromName+'的军团失去合法归途，突围撤回'+g.world.regions[home].name+(lost?'，折损 '+lost+' 人':'')+'。');
    }
   }
@@ -2186,11 +2223,12 @@ function armies(g:Game,id:number){
    if(next===target){
     const wasReinforce=a.against!==undefined&&id===prev;
     a.target=null;delete a.against;a.defending=true;delete a.originRegion;delete a.dispatchedTurn;delete a.movedSteps;
-    if(id===g.player)recordSeasonEvent(g,{kind:'move',subkind:'march',actorNation:id,isPlayerInvolved:true,major:false,title:`${wasReinforce?'合兵进驻':'进驻'}${r.name}`,summary:`第 ${a.id+1} 军抵达${r.name}${wasReinforce?'巩固新占城防':''}。`,region:next,from:fromRegion,route:[stepFrom,next]});
+    if(id===g.player)recordSeasonEvent(g,{kind:'move',subkind:'march',actorNation:id,isPlayerInvolved:true,major:false,amount:a.troops,title:`${wasReinforce?'合兵进驻':'进驻'}${r.name}`,summary:`第 ${a.id+1} 军抵达${r.name}${wasReinforce?'巩固新占城防':''}。`,region:next,from:fromRegion,route:[stepFrom,next]});
    }
    continue;
   }
   const defense=g.nations[prev],guard=defense.armies.filter(b=>b.region===next&&b.troops>0);
+  const defendersBefore=guard.reduce((sum,b)=>sum+b.troops,0);
   // Legacy saves can contain an attack issued before wars became explicit.
   if(!atWar(g,id,prev))negotiate(g,{type:'declare',partner:prev},id,true);
   const flankMult=converging.has(next)?1.12:1;
@@ -2208,12 +2246,12 @@ function armies(g:Game,id:number){
   const opposition=(22-noFortPen+fort*12+sealBastion+govBastion+guards*defMoraleMod)*terrain*(.9+random(g)*.2);
   const won=power>=opposition,lossRate=n.tech[2]>=2?.92:1,guardLoss=defense.tech[2]>=2?.92:1;
   const losses=Math.min(a.troops,Math.max(1,Math.ceil(combatAttackLossRatio(power,opposition,won)*opposition*lossRate)));
-  a.troops-=losses;a.target=null;delete a.against;a.defending=true;delete a.originRegion;delete a.dispatchedTurn;delete a.movedSteps;
+  detachTroops(a,losses);a.target=null;delete a.against;a.defending=true;delete a.originRegion;delete a.dispatchedTurn;delete a.movedSteps;
   a.fatigue=Math.min(3,(a.fatigue??0)+1);a.actedTurn=g.turn;
   a.morale=limit((a.morale??80)+(won?8:-12),20,100);
   n.goods=Math.max(0,n.goods-Math.min(n.goods,Math.ceil(losses/6)));
   defense.goods=Math.max(0,defense.goods-Math.min(defense.goods,Math.ceil(guards/25)));
-  g.provinces[next].lastDefense={turn:g.turn,attacker:id,won:!won,fortBonus:fort*12+sealBastion+govBastion,losses:won?Math.floor(guard.reduce((s,b)=>s+b.troops,0)*.44*guardLoss):Math.ceil(power*.18*guardLoss)};
+  g.provinces[next].lastDefense={turn:g.turn,attacker:id,won:!won,fortBonus:fort*12+sealBastion+govBastion,losses:0};
   (g.warBattles??=[]).push({a:id,b:prev,winner:won?id:prev,turn:g.turn});
   g.warBattles=g.warBattles.filter(wb=>wb.turn>=g.turn-8);
   const winnerNation=won?n:defense;
@@ -2238,12 +2276,12 @@ function armies(g:Game,id:number){
    for(const m of g.mandates??[])if(m.status==='active'&&m.regionId===next&&(m.kind==='tax_remission'||m.kind==='frontier_retention')){m.status='expired';m.summary='城池易主，旧令中止';}
    if(prev===g.player)g.lostProvince={region:next,turn:g.turn,enemy:id};
    const retreat=r.neighbors.find(v=>g.world.regions[v].owner===prev&&openEdge(g,next,v))??r.neighbors.find(v=>g.world.regions[v].owner===prev);
-   for(const b of guard){b.troops=retreat===undefined?0:Math.floor(b.troops*(1-.44*guardLoss));if(retreat!==undefined)b.region=retreat;b.target=null;delete b.against;delete b.sieging;delete b.harassing;b.defending=true;delete b.originRegion;delete b.dispatchedTurn;delete b.movedSteps;b.morale=limit((b.morale??80)-12,20,100);b.actedTurn=g.turn;}
+   for(const b of guard){detachTroops(b,retreat===undefined?b.troops:b.troops-Math.floor(b.troops*(1-.44*guardLoss)));if(retreat!==undefined)b.region=retreat;b.target=null;delete b.against;delete b.sieging;delete b.harassing;b.defending=true;delete b.originRegion;delete b.dispatchedTurn;delete b.movedSteps;b.morale=limit((b.morale??80)-12,20,100);b.actedTurn=g.turn;}
    for(const t of defense.talents)if(t.role==='governor'&&t.target===next){t.role='idle';t.target=-1;}
    if(seat(g,prev)<0)retireState(g,prev);
   }else{
    for(const b of guard){
-    b.troops=Math.max(0,b.troops-Math.ceil(power*.18*guardLoss/guard.length));
+    detachTroops(b,Math.min(b.troops,Math.ceil(power*.18*guardLoss/guard.length)));
     if(b.troops>0){b.veterancy=Math.min(3,(b.veterancy??0)+1);b.morale=limit((b.morale??80)+6,20,100);b.actedTurn=g.turn;}
    }
    const defDeeds=(g.provinces[next].deeds??=defaultDeeds());
@@ -2251,7 +2289,10 @@ function armies(g:Game,id:number){
    if(g.challengeId==='challenge_hold'&&prev===g.player&&next===g.challengeMeta?.gate)g.challengeMeta.mainAttackRepelled=1;
   }
   n.relations[prev]=defense.relations[id]=Math.max(0,n.relations[prev]-15);
-  const defLosses=g.provinces[next].lastDefense?.losses??0;
+  const defLosses=defendersBefore-guard.reduce((sum,b)=>sum+b.troops,0);
+  g.provinces[next].lastDefense!.losses=defLosses;
+  const tutorial=g.story?.tutorialTracking;
+  if(tutorial)tutorial.battleLosses+=id===g.player?losses:prev===g.player?defLosses:0;
   if(id===g.player||prev===g.player){
    const msg=r.name+'之战：'+g.world.countries[id].name+(won?'取得控制，守军退却':'进攻受挫，退回原地')+'，攻方损失 '+losses+' 人，军粮消耗 '+need+'。';
    g.report.push(msg);
@@ -2645,7 +2686,8 @@ function economy(g:Game,id:number,ids:number[]){
   stores.draw(paid);upkeep+=paid;if(stores.local)localSupply+=paid;
   if(need>paid){
    const losses=Math.min(army.troops,Math.max(1,Math.ceil((need-paid)/need*army.troops*.04)));
-   army.troops-=losses;army.morale=limit((army.morale??80)-12,20,100);
+   if(id===g.player&&g.story?.tutorialTracking)g.story.tutorialTracking.supplyLosses+=losses;
+   detachTroops(army,losses);army.morale=limit((army.morale??80)-12,20,100);
    brief(g,id,g.world.regions[army.region].name+'军团'+(stores.local?'粮道中断，驻地存粮不足':'军粮不足')+'，减员 '+losses+' 人，士气大减。');
   }else if(army.target===null&&army.sieging===undefined&&army.harassing===undefined&&army.actedTurn!==g.turn){
    const underEnemyPressure=g.nations.some((nat,nid)=>nid!==id&&nat.armies.some(ea=>ea.troops>0&&(ea.sieging===army.region||ea.harassing===army.region)));
@@ -2790,7 +2832,7 @@ function settleDiplomacyFinancesAndOps(g:Game,turnTaxes:number[]){
      g.recentCaptures=g.recentCaptures.filter(c=>c.turn>=g.turn-8);
      for(const t of defNation.talents)if(t.role==='governor'&&t.target===rid){t.role='idle';t.target=-1;}
      const retreat=r.neighbors.find(v=>g.world.regions[v].owner===defOwner)||seat(g,defOwner);
-     for(const b of defNation.armies)if(b.region===rid){if(retreat>=0)b.region=retreat;else b.troops=0;b.target=null;delete b.against;b.defending=true;}
+     for(const b of defNation.armies)if(b.region===rid){if(retreat>=0)b.region=retreat;else detachTroops(b,b.troops);b.target=null;delete b.against;b.defending=true;}
      n.relations[defOwner]=defNation.relations[op.actor]=Math.max(0,n.relations[defOwner]-20);
      const winMsg=`策反成事：${r.name}内应开城，归属${g.world.countries[op.actor].name}（攻势 ${atkPower} > 守备 ${defPower}）。`;
      brief(g,op.actor,winMsg);brief(g,defOwner,winMsg);
@@ -3180,6 +3222,18 @@ function evaluate(g:Game,alliedGrain:number){
  }
 }
 export function recoverLegacyState(g:Game){
+ if(g.story?.id==='changping'&&!g.story.ended&&!g.story.chronicle?.frontlineTracked){
+  // Old saves identify the starting field army and its detached columns, but not
+  // the origins of later recruits. Recover at most the original 135 soldiers.
+  const c=chronicle(g.story,g.turn);
+  let available=135;
+  for(const army of g.nations[g.player].armies){
+   if(army.id!==0&&army.parentArmy!==0)continue;
+   army.frontlineTroops=Math.min(army.troops,available);
+   available-=army.frontlineTroops;
+  }
+  c.frontlineTracked=true;
+ }
  ensureLeaders(g);
  g.playstyle??=(g.story?'story':g.challengeId?'challenge':'deep');
  g.aiDifficulty??='normal';

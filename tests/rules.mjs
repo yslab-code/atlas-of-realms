@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {storyDecision} from '../dist/stories.js';
 import {generateWorld} from '../dist/world.js';
-import {createGame,endTurn,isGame,objectives,order,previewOrder,tradeRoute} from '../dist/rules.js';
+import {createGame,endTurn,isGame,objectives,order,previewOrder,recordSeasonEvent,tradeRoute} from '../dist/rules.js';
 
 const snap=g=>JSON.parse(JSON.stringify(g));
 const issue=(g,a)=>{const result=order(g,a);assert.ok(result.ok,result.message);};
@@ -21,6 +21,16 @@ test('同一石门开局可分别签约、攻取关隘，确实运粮且留下�
  assert.equal(pacific.world.regions[3].owner,1);assert.equal(military.world.regions[3].owner,0);
  assert.notEqual(pacific.victory,military.victory);
  next(g,8);assert.match(g.victory,/未能达成/);assert.equal(g.story.delivered,0);
+});
+
+test('季度事件满额时，后来发生的玩家失城仍进入战报并保留结算顺序',()=>{
+ const g=create('tutorial');
+ for(let i=0;i<28;i++)recordSeasonEvent(g,{kind:'governance',actorNation:1,major:true,title:'外邦政务'+i,summary:''});
+ recordSeasonEvent(g,{kind:'capture',actorNation:1,targetNation:0,major:true,title:'京畿失守',summary:''});
+ assert.equal(g.seasonEvents.length,28);
+ assert.equal(g.seasonEvents[0].title,'外邦政务1');
+ assert.equal(g.seasonEvents.at(-1).title,'京畿失守');
+ assert.ok(g.seasonEvents.at(-1).isPlayerInvolved);
 });
 
 test('政令拒绝与预览无副作用，批量治理、征募、培养与单一职务能结算',()=>{
@@ -42,7 +52,12 @@ test('真实交割、阻断与恢复：灾害控制路线，供需双方必须�
  const g=create('tutorial');issue(g,{type:'treaty',partner:1,kind:'trade'});
  const action={type:'trade',partner:1,resource:'goods',amount:8,seasons:4,buy:true,via:[3]};
  issue(g,action);const contract=g.trades[0];endTurn(g);assert.ok(g.report.some(s=>s.includes('交割物资8')));
+ const delivery=g.seasonEvents.find(e=>e.subkind==='trade'&&e.amount===8);
+ assert.deepEqual(delivery.route,[...contract.route].reverse());
+ assert.equal(delivery.from,g.world.countries[contract.seller].capital);
+ assert.equal(delivery.region,g.world.countries[contract.buyer].capital);
  g.forecast=[{region:3,kind:'洪水'}];endTurn(g);assert.equal(contract.blocked,3);assert.ok(g.report.some(s=>s.includes('未交割')));
+ assert.ok(!g.seasonEvents.some(e=>e.subkind==='trade'&&e.amount===8));
  endTurn(g);endTurn(g);assert.ok(g.report.some(s=>s.includes('交割物资8')));assert.equal(g.trades.length,0);
  assert.equal(tradeRoute(g,0,1,[3]).includes(3),true);
  g.nations[0].gold=0;assert.equal(order(g,action).ok,false);
@@ -76,17 +91,20 @@ test('前线粮运按实际单位与结算季度计数，封路时入库不冒�
  next(g,2);issue(g,{type:'storyChoice',event:'aid',choice:'pledge'});
  issue(g,{type:'treaty',partner:g.story.partner,kind:'trade'});
  const buy=(game,amount,seasons)=>issue(game,{type:'trade',partner:game.story.partner,resource:'grain',buy:true,amount,seasons});
- const tiny=snap(g),blocked=snap(g);
+ const tiny=snap(g),blocked=snap(g),clear=snap(g);
  buy(tiny,1,2);next(tiny,2);
  assert.equal(tiny.story.delivered,0);assert.ok(!tiny.story.ended);
- buy(blocked,4,6);buy(blocked,4,6);
+ for(const run of [blocked,clear]){buy(run,4,6);buy(run,4,6);}
+ next(clear,3);
+ assert.equal(clear.turn-1,5);assert.equal(clear.story.delivered,3);
+ assert.match(clear.story.ending,/战场持守/);
  blocked.forecast=[{region:front,kind:'洪水'}];next(blocked,2);
  assert.equal(blocked.story.delivered,0);assert.ok(!blocked.story.ended);
- assert.ok(blocked.report.some(s=>s.includes('本季未能送达')));
+ assert.ok(blocked.report.some(s=>s.includes('8 已入国库')&&s.includes('洪水封路')&&s.includes('本季未能送达')));
  endTurn(blocked);assert.equal(blocked.story.delivered,1);
  endTurn(blocked);assert.equal(blocked.story.delivered,2);assert.equal(blocked.story.ended,false);
  endTurn(blocked);assert.equal(blocked.story.delivered,3);
- assert.match(blocked.story.ending,/战场持守/);
+ assert.match(blocked.story.ending,/战场持守/);assert.equal(blocked.turn-1,7);
 });
 
 test('洪水期间故事与商队同受阻，退水后地图立即显示可通行',()=>{
@@ -147,16 +165,25 @@ test('长平须实际迁民并撤回主力才能实现保民路线',()=>{
  const g=create('changping'),[capital,front]=g.story.landmarks;
  const passive=snap(g);next(passive,16);assert.doesNotMatch(passive.story.ending,/战场收缩/);
  issue(g,{type:'storyChoice',event:'command',choice:'hold'});issue(g,{type:'recruit',region:capital,amount:110});
+ const demobilized=snap(g);
  issue(g,{type:'move',army:0,target:capital});
- for(let i=0;i<16&&!g.story.ended;i++){
-  diplomat(g);
-  const event=storyDecision(g);
-  if(event)issue(g,{type:'storyChoice',event:event.id,choice:event.id==='evacuation'?'escort':'pledge'});
-  const army=g.nations[0].armies.find(a=>a.id===0);if(army?.region===capital)order(g,{type:'defend',army:0});
-  order(g,{type:'treaty',partner:1,kind:'peace',indemnity:92});
-  endTurn(g);
+ issue(demobilized,{type:'demobilize',army:0,amount:135});
+ for(const run of [g,demobilized]){
+  for(let i=0;i<16&&!run.story.ended;i++){
+   diplomat(run);
+   const event=storyDecision(run);
+   if(event)issue(run,{type:'storyChoice',event:event.id,choice:event.id==='evacuation'?'escort':event.options[0].id});
+   const army=run.nations[0].armies.find(a=>a.id===0);if(army?.region===capital)order(run,{type:'defend',army:0});
+   order(run,{type:'treaty',partner:1,kind:'peace',indemnity:92});
+   endTurn(run);
+  }
+  assert.equal(run.story.chronicle.evacuated,120);
+  assert.equal(run.modified,false);
  }
- assert.match(g.story.ending,/战场收缩.*国家结局/);assert.equal(g.story.chronicle.evacuated,120);
+ assert.match(g.story.ending,/战场收缩.*国家结局/);assert.equal(g.turn-1,8);
+ assert.equal(g.nations[0].armies.filter(a=>a.region===capital).reduce((sum,a)=>sum+(a.frontlineTroops??0),0),135);
+ assert.equal(demobilized.outcome,'defeat','仅在都城募集替代守军不能冒充前线主力生还');
+ assert.match(demobilized.story.ending,/来自前线的兵员 0\/120/);
 });
 test('AI 外交使团的提议只在玩家同意后生效',()=>{
  const g=create('tutorial');issue(g,{type:'tax',value:1});
