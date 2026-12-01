@@ -2,6 +2,7 @@ import type { Game } from './rules.js';
 
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'expert';
 export type ConductStyle = '守诺' | '务实';
+export type LeaderArchetype = '纵横' | '机会' | '改革';
 export type LeaderGoalKind = 'conquer' | 'defend' | 'trade_route' | 'ally' | 'recover';
 
 export interface LeaderGoal {
@@ -16,6 +17,7 @@ export interface LeaderProfile {
   name: string;
   title: string;
   style: ConductStyle;
+  archetype?: LeaderArchetype;
   difficulty?: Difficulty;
   goal?: LeaderGoal;
   intent: string;
@@ -66,6 +68,8 @@ function hashSeed(seed: number, id: number, salt: number): number {
   return (h ^ (h >>> 15)) >>> 0;
 }
 
+const ARCHETYPES: readonly LeaderArchetype[] = ['纵横', '机会', '改革'];
+
 export function generateLeader(
   seed: number,
   countryId: number,
@@ -77,6 +81,7 @@ export function generateLeader(
   const h1 = hashSeed(seed, countryId, 17);
   const h2 = hashSeed(seed, countryId, 53);
   const style: ConductStyle = (h2 & 1) === 0 ? '守诺' : '务实';
+  const archetype: LeaderArchetype = ARCHETYPES[hashSeed(seed, countryId, 97) % ARCHETYPES.length];
   if (historicList && historicList[countryId]) {
     const full = historicList[countryId];
     const [titlePart] = full.split('·');
@@ -84,6 +89,7 @@ export function generateLeader(
       name: full,
       title: titlePart,
       style: countryId === 1 ? '务实' : style,
+      archetype,
       intent: '观望四方局势，整备边防与国储。',
     };
   }
@@ -93,6 +99,7 @@ export function generateLeader(
     name: `${titlePrefix}·${personal}`,
     title: titlePrefix,
     style,
+    archetype,
     intent: '稳固疆域，权衡周边商路与边备。',
   };
 }
@@ -108,6 +115,9 @@ export function ensureLeaders(g: Game): void {
     }
     if (!n.leader.style) {
       n.leader.style = (hashSeed(g.world.seed, i, 53) & 1) === 0 ? '守诺' : '务实';
+    }
+    if (!n.leader.archetype) {
+      n.leader.archetype = ARCHETYPES[hashSeed(g.world.seed, i, 97) % ARCHETYPES.length];
     }
     if (!n.leader.intent) {
       n.leader.intent = '整备军储，观察四邻动向。';

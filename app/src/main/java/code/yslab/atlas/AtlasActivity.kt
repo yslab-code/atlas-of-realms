@@ -182,9 +182,12 @@ class AtlasActivity : Activity() {
         if (requestCode == REQ_EXPORT) {
             val payload = pendingExportJson
             pendingExportJson = null
-            if (payload != null) {
+            if (payload == null) {
+                Toast.makeText(this, "本次导出已中断，请在战局中重新导出", Toast.LENGTH_SHORT).show()
+            } else {
                 try {
-                    contentResolver.openOutputStream(uri)?.use { out ->
+                    val stream = requireNotNull(contentResolver.openOutputStream(uri))
+                    stream.use { out ->
                         out.write(payload.toByteArray(Charsets.UTF_8))
                     }
                     Toast.makeText(this, "已导出战局存档", Toast.LENGTH_SHORT).show()

@@ -85,6 +85,7 @@ const resume = async () => {
 };
 const [apk, upgrade] = process.argv.slice(2);
 assert.ok(apk, '需要待测 APK');
+const debugApi35 = pkg.endsWith('.debug') && adb('shell','getprop','ro.build.version.sdk') === '35';
 adb('install', '-r', apk);
 assert.match(adb('shell', 'pm', 'clear', pkg), /Success/);
 adb('shell', 'svc', 'wifi', 'disable');
@@ -102,18 +103,42 @@ await tap(/^暂停$/);
 await find(/立即保存/);
 adb('shell', 'input', 'keyevent', '4');
 await tap(/下一季/);
-if (pkg.endsWith('.debug') && adb('shell','getprop','ro.build.version.sdk') === '35') {
-  const before = (await probeWebView(pkg)).music;
-  await sleep(800);
-  const after = (await probeWebView(pkg)).music;
-  assert.ok(before && after && !after.error && !after.paused && after.position > before.position,
-    '断网互动后 WebView 应实际播放随包的乐曲 ' + JSON.stringify({before,after}));
+if (debugApi35) {
+  let before = (await probeWebView(pkg)).music;
+  let advancing = false;
+  for (let sample = 0; sample < 6 && !advancing; sample++) {
+    await sleep(500);
+    const after = (await probeWebView(pkg)).music;
+    assert.ok(after && !after.error, '随包配乐未载入 ' + JSON.stringify(after));
+    advancing = Boolean(before && after.source && !after.paused && after.position > before.position);
+    before = after;
+  }
+  assert.ok(advancing, '断网互动后 WebView 应实际播放随包的乐曲 ' + JSON.stringify(before));
 }
 const expectedQuarter = /第\s*1\s*年\s*[·・]?\s*夏\s*[·・]?\s*2\s*季/;
 await find(expectedQuarter, true);
 adb('shell', 'am', 'force-stop', pkg);
 await resume();
 await find(expectedQuarter, true);
+if (debugApi35 && !upgrade) {
+  await tapWebView(pkg, 'pause');
+  await tapWebView(pkg, 'save-manager');
+  await tapWebView(pkg, 'slot-save-slot1');
+  // Close the save manager just as a player returning to the map would.
+  adb('shell', 'input', 'keyevent', '4');
+  await tap(/^下一季/);
+  await find(/第\s*1\s*年\s*[·・]?\s*秋\s*[·・]?\s*3\s*季/, true);
+  adb('shell', 'am', 'force-stop', pkg);
+  start();
+  await find(/继续.*[·・]/);
+  await tapWebView(pkg, 'save-manager');
+  await tapWebView(pkg, 'slot-load-slot1');
+  await find(expectedQuarter, true);
+  adb('shell', 'am', 'force-stop', pkg);
+  await resume();
+  await find(expectedQuarter, true);
+  console.log('API 35 断网存档槽：第二季手动存档与第三季自动档独立，重启读取后第二季可再次续玩');
+}
 if (upgrade) {
   adb('shell', 'am', 'force-stop', pkg);
   adb('install', '-r', upgrade);

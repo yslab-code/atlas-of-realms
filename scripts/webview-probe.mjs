@@ -70,8 +70,9 @@ function snapshot(){
  const music=score?{position:score.currentTime,paused:score.paused,source:score.currentSrc,error:score.error?.code}:null;
  return {readyState:document.readyState,location:location.href,bodyText:document.body?.innerText??'',viewport,dpr:devicePixelRatio,buttons,music};
 }
-async function evaluate(cdp,fn){
- const reply=await cdp.send('Runtime.evaluate',{expression:'('+fn.toString()+')()',returnByValue:true});
+async function evaluate(cdp,fn,arg){
+ const expression='('+fn.toString()+')('+(arg===undefined?'':JSON.stringify(arg))+')';
+ const reply=await cdp.send('Runtime.evaluate',{expression,returnByValue:true});
  if(reply.exceptionDetails)throw Error(reply.exceptionDetails.exception?.description||reply.exceptionDetails.text);
  return reply.result.value;
 }
@@ -82,8 +83,21 @@ export async function probeWebView(packageName){
 export async function tapWebView(packageName,control){
  if(typeof control!=='string'||!control)throw Error('请提供按钮 action、testId 或完整名称');
  return withPage(packageName,async cdp=>{
-  const {buttons}=await evaluate(cdp,snapshot);
-  const candidates=buttons.filter(b=>!b.disabled&&b.hit&&(b.action===control||b.testId===control||b.name===control));
+  const matches=buttons=>buttons.filter(b=>!b.disabled&&b.hit&&(b.action===control||b.testId===control||b.name===control));
+  let candidates=matches((await evaluate(cdp,snapshot)).buttons);
+  if(!candidates.length){
+   // A small landscape viewport may show only the first card in the scrollable dialog.
+   // Scroll a unique real button into view, then require the usual hit test and touch input.
+   const scrolled=await evaluate(cdp,key=>{
+    const scope=document.querySelector('dialog[open]')??document;
+    const found=Array.from(scope.querySelectorAll('button')).filter(el=>!el.disabled&&
+     el.getClientRects().length&&(el.dataset.do===key||el.dataset.testid===key));
+    if(found.length!==1)return false;
+    found[0].scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+    return true;
+   },control);
+   if(scrolled)candidates=matches((await evaluate(cdp,snapshot)).buttons);
+  }
   if(candidates.length!==1)throw Error('可点击的匹配控件有 '+candidates.length+' 个：'+control);
   const button=candidates[0];
   await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...button.center,id:1,radiusX:2,radiusY:2,force:1}]});

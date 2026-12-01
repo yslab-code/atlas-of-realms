@@ -10,6 +10,9 @@ import {
   effectiveDifficulty,
   ensureLeaders,
   leaderIntentSummary,
+  legionKindDesc,
+  legionKindNames,
+  nationStage,
   previewBuildingImpact,
   previewOrder,
   provinceFood,
@@ -27,6 +30,7 @@ import {
   tradeRoute,
   type Game,
   type Action,
+  type LegionKind,
   type NationPolicies,
   type Pact,
   type Building,
@@ -35,7 +39,7 @@ import {
   type ProvinceStance,
   type Resource,
 } from './rules.js';
-import { analyzeDiplomacy, warScore } from './diplomacy.js';
+import { analyzeDiplomacy, diplomaticProfile, warScore } from './diplomacy.js';
 import { activeStoryLandmarks } from './stories.js';
 import { talentRoster } from './portraits.js';
 import { esc, opts } from './ui-parts.js';
@@ -150,6 +154,8 @@ export function renderGovernment(
   ];
   let html = '';
   if (section === '治理') {
+    const stg = nationStage(g, g.player);
+    html += `<div class="card"><b>国势阶段 · ${esc(stg.stage)}</b><p class="hint">${esc(stg.desc)}；${esc(stg.nextHint)}。</p></div>`;
     const ag = n.autoGovern ?? { enabled: false, mode: 'balanced', reserveGold: 80, reserveGoods: 25 };
     html += form(
       '省政总督托管（每季自动建设）',
@@ -222,6 +228,7 @@ export function renderGovernment(
       '批量调整',
     );
     if (local !== undefined) {
+      const jimi = n.policies?.frontier === 'jimi';
       html += form(
         '灾区缓征（四季特例）',
         select('受灾/免征省区', 'region', mine, local) +
@@ -236,12 +243,12 @@ export function renderGovernment(
             '授权方针',
             'grant',
             [
-              ['true', '准留半税自养守军'],
+              ['true', jimi ? '依羁縻准留六成税入（20季）' : '准留半税自养守军（12季）'],
               ['false', '收回中央全额统筹'],
             ],
             g.provinces[local]?.retainedTax ? 'false' : 'true',
           ) +
-          '<p class="hint">只授权本地半数税入与本地粮补，不将中央驻军划作私兵。</p>',
+          `<p class="hint">${jimi ? '当前行羁縻安边：地方留六成税入、民心 +2 与防策反 +12，期满自动收回。' : '只授权本地半数税入与本地粮补（12季期满自动收回），不将中央驻军划作私兵。'}</p>`,
         'frontierRetention',
         '颁行边政',
       );
@@ -456,6 +463,9 @@ export function renderGovernment(
       );
   }
   if (section === '条约') {
+    if (!foreign.length) {
+      html = '<div class="card"><h3>四海无敌</h3><p class="hint">当前天下已无其他存续外国，无须遣使订约。</p></div>';
+    } else {
     const partners: Pair[] = foreign.map(([v, name]) => [
       v,
       name + ' · ' + diplomaticStatus(g, g.player, +v) + ' · 关系 ' + n.relations[+v],
@@ -521,10 +531,10 @@ export function renderGovernment(
         .map(([v, name]) => {
           const nid = +v;
           const leader = g.nations[nid].leader;
-          const intent = leaderIntentSummary(g, nid);
+          const prof = diplomaticProfile(g, g.player, nid);
           const diffLabel = difficultyNames[effectiveDifficulty(g, nid)];
           const ws = atWar(g, g.player, nid) ? warScore(g, g.player, nid) : null;
-          return `<div class="card"><b>${esc(name)} · ${esc(leader?.name ?? '')}</b>${ws !== null ? ` <span class="warscore-badge">战绩 ${ws >= 0 ? '+' : ''}${ws}</span>` : ''}<br><small>${esc(personality(g, nid))} · ${esc(leader?.style ?? '守诺')} · ${esc(diffLabel)} · ${esc(diplomaticStatus(g, g.player, nid))} · 关系 ${n.relations[nid]} · 信誉 ${reputation(g.nations[nid])}</small><p class="hint">${esc(intent.headline)}</p></div>`;
+          return `<div class="card"><b>${esc(name)} · ${esc(leader?.name ?? '')}</b> <small class="seal-badge" style="background:#3e5c52">${esc(prof.attitudeLabel)}</small>${ws !== null ? ` <span class="warscore-badge">战绩 ${ws >= 0 ? '+' : ''}${ws}</span>` : ''}<br><small>${esc(personality(g, nid))} · ${esc(leader?.style ?? '守诺')} · ${esc(diffLabel)} · ${esc(diplomaticStatus(g, g.player, nid))}</small><div class="dip-mini-metrics"><small>关系 ${prof.relation}</small><small>信誉 ${prof.trust}</small><small>威胁 ${prof.threat}</small><small>商利 ${prof.tradeInterest}</small></div><p class="hint">${esc(prof.strategicIntent)}</p></div>`;
         })
         .join('');
     html +=
@@ -536,8 +546,12 @@ export function renderGovernment(
             `<div class="reportline">${esc(countries[t.a === g.player ? t.b : t.a].name)}　${esc(treatyNames[t.kind])}${t.kind === 'coalition' && t.against !== undefined ? `（防${esc(countries[t.against]?.name ?? '')}）` : ''}${t.kind === 'vassal' ? ((t.lord ?? t.a) === g.player ? '（向我朝贡）' : '（我为附庸）') : ''}　余 ${t.remaining} 季${t.dissolving ? '（已协商下季解盟）' : t.kind === 'truce' ? '（期满恢复交战）' : t.kind === 'peace' ? '（和约保护期）' : ''}</div>`,
         )
         .join('');
+    }
   }
   if (section === '谋略') {
+    if (!foreign.length) {
+      html = '<div class="card"><h3>暂无外使目标</h3><p class="hint">当前已无存续外国。</p></div>';
+    } else {
     const partners: Pair[] = foreign.map(([v, name]) => [
       v,
       `${name} · ${diplomaticStatus(g, g.player, +v)} · 关系 ${n.relations[+v]}`,
@@ -630,8 +644,12 @@ export function renderGovernment(
           })
           .join('');
     }
+    }
   }
   if (section === '贸易') {
+    if (!foreign.length) {
+      html = '<div class="card"><h3>暂无通商伙伴</h3><p class="hint">当前已无其他存续国家可签订商约。</p></div>';
+    } else {
     html = form(
       '订立贸易协议',
       select('贸易伙伴', 'partner', foreign, partner) +
@@ -661,6 +679,7 @@ export function renderGovernment(
             `<div class="card"><p>${esc(countries[t.seller].name)} → ${esc(countries[t.buyer].name)}　${t.resource === 'grain' ? '粮食' : '物资'} ${t.amount}　余 ${t.remaining} 季${t.maxPrice !== undefined ? ` · 限价 ≤ ${t.maxPrice} 金` : ''}</p><small>现价每单位 ${tradeUnitPrice(g, t.buyer, t.seller, t.resource)} 金 · ${t.blocked === null ? '线路畅通' : '线路中断'}</small>${t.blocked !== null && regions[t.blocked] ? ` <button type="button" data-target="${t.blocked}">定位断点 · ${esc(regions[t.blocked].name)}</button>` : ''}</div>`,
         )
         .join('');
+    }
   }
   if (section === '军团') {
     html = n.armies
@@ -670,22 +689,38 @@ export function renderGovernment(
         const statusStr =
           a.sieging !== undefined
             ? `围守削城中 → ${esc(regions[a.sieging].name)}（防损 ${g.provinces[a.sieging].siegeDamage ?? 0}/2）`
-            : a.target !== null
-              ? (pending ? '待发往 ' : '行往 ') + esc(regions[a.target].name)
-              : a.defending
-                ? '驻防中'
-                : '待命';
+            : a.harassing !== undefined
+              ? `牵制截粮中 → ${esc(regions[a.harassing].name)}`
+              : a.target !== null
+                ? (pending ? '待发往 ' : '行往 ') + esc(regions[a.target].name)
+                : a.defending
+                  ? '驻防中'
+                  : '待命';
         const demobAmt = Math.min(20, a.troops);
-        return `<div class="card"><h3>第 ${a.id + 1} 军　${a.troops} 人${gen ? ` · 主将 ${esc(gen.name)}` : ''}</h3><p>${esc(regions[a.region].name)} · ${statusStr}</p><div class="actions">${pickTarget ? `<button type="button" data-pick-target="${a.id}">地图选点行军</button>` : ''}${pending ? `<button type="button" data-cancel-army="${a.id}">撤回待发令</button>` : a.target !== null || a.sieging !== undefined ? `<button type="button" data-defend-army="${a.id}">就地停军驻防</button>` : a.troops > 20 ? `<button type="button" data-demob-army="${a.id}">复员 ${demobAmt} 人还乡</button>` : ''}</div></div>`;
+        const kLabel = legionKindNames[a.kind ?? 'infantry'];
+        const vetStars = (a.veterancy ?? 0) > 0 ? ' ' + '★'.repeat(a.veterancy!) : '';
+        const moraleFat = `士气 ${a.morale ?? 80}%${(a.fatigue ?? 0) > 0 ? ` · 疲劳 ${a.fatigue}/3` : ''}`;
+        return `<div class="card"><h3>第 ${a.id + 1} 军 · ${esc(kLabel)}${esc(vetStars)}　${a.troops} 人${gen ? ` · 主将 ${esc(gen.name)}` : ''}</h3><p>${esc(regions[a.region].name)} · ${statusStr} · ${moraleFat}</p><div class="actions">${pickTarget ? `<button type="button" data-pick-target="${a.id}">地图选点行军</button>` : ''}${pending ? `<button type="button" data-cancel-army="${a.id}">撤回待发令</button>` : a.target !== null || a.sieging !== undefined || a.harassing !== undefined ? `<button type="button" data-defend-army="${a.id}">就地停军驻防</button>` : a.troops > 20 ? `<button type="button" data-demob-army="${a.id}">复员 ${demobAmt} 人还乡</button>` : ''}<button type="button" data-retreat-army="${a.id}">撤军休整</button></div></div>`;
       })
       .join('');
     html += form(
       '征募新军',
-      select('征募省区', 'region', mine, local) + number('人数', 'amount', 50, 1),
+      select('征募省区', 'region', mine, local) +
+        '<div class="grid">' +
+        select('募兵兵种', 'kind', Object.entries(legionKindNames), 'infantry') +
+        number('人数', 'amount', 50, 1) +
+        '</div>' +
+        `<p class="hint">${Object.values(legionKindDesc).map(esc).join('；')}</p>`,
       'recruit',
       '征募',
     );
     if (armyList.length) {
+      html += form(
+        '整编换装兵种',
+        select('军团', 'army', armyList) + select('目标兵种', 'kind', Object.entries(legionKindNames), 'infantry'),
+        'retrainArmy',
+        '整编（15金8物）',
+      );
       const lead = n.armies[0];
       const marks = new Set(activeStoryLandmarks(g));
       const near = new Set<number>(selected >= 0 ? [selected] : []);
@@ -722,6 +757,9 @@ export function renderGovernment(
         select('军团', 'army', armyList) +
           select('命令', 'mission', [
             ['move', '跨季行军'],
+            ['siege', '围城削防'],
+            ['harass', '牵制截粮'],
+            ['retreat', '战术撤军休整'],
             ['defend', '就地防守'],
             ['merge', '合并同省驻军'],
           ]) +
@@ -791,6 +829,18 @@ export function renderGovernment(
             'train',
             '开始培养',
           ));
+    if (n.retiredHall?.length) {
+      html +=
+        '<h3>名臣录（致仕功勋）</h3>' +
+        n.retiredHall
+          .slice()
+          .reverse()
+          .map(
+            (rh) =>
+              `<div class="reportline"><b>${esc(rh.name)}</b>（${focuses[rh.focus]}·才${rh.skill}·第${rh.retiredTurn}季致仕）：${esc(rh.deeds.slice(-2).join('；') || '功成身退')}</div>`,
+          )
+          .join('');
+    }
   }
   host.innerHTML = html;
   if (section === '人才') {
@@ -807,6 +857,8 @@ export function renderGovernment(
     btn.onclick = () => run({ type: 'cancelOrder', army: Number(btn.dataset.cancelArmy) });
   for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-defend-army]'))
     btn.onclick = () => run({ type: 'defend', army: Number(btn.dataset.defendArmy) });
+  for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-retreat-army]'))
+    btn.onclick = () => run({ type: 'retreat', army: Number(btn.dataset.retreatArmy) });
   for (const btn of host.querySelectorAll<HTMLButtonElement>('[data-demob-army]'))
     btn.onclick = () => {
       const aid = Number(btn.dataset.demobArmy);
@@ -959,11 +1011,22 @@ export function renderGovernment(
           type: 'recruit',
           region: num('region'),
           amount: num('amount'),
+          kind: s('kind') as LegionKind,
         };
-      case 'army':
-        return s('mission') === 'move'
-          ? { type: 'move', army: num('army'), target: num('target') }
-          : { type: s('mission') === 'merge' ? 'merge' : 'defend', army: num('army') };
+      case 'retrainArmy':
+        return {
+          type: 'retrainArmy',
+          army: num('army'),
+          kind: s('kind') as LegionKind,
+        };
+      case 'army': {
+        const m = s('mission');
+        if (m === 'move') return { type: 'move', army: num('army'), target: num('target') };
+        if (m === 'siege') return { type: 'siege', army: num('army'), target: num('target') };
+        if (m === 'harass') return { type: 'harass', army: num('army'), target: num('target') };
+        if (m === 'retreat') return { type: 'retreat', army: num('army') };
+        return { type: m === 'merge' ? 'merge' : 'defend', army: num('army') };
+      }
       case 'research':
         return { type: 'research', line: num('line') };
       case 'train':
@@ -981,11 +1044,14 @@ export function renderGovernment(
     if (againstField) againstField.hidden = !(a.type === 'treaty' && a.kind === 'coalition');
     if (f.dataset.form === 'army') {
       const target = f.querySelector('[name="target"]')?.closest('label');
-      if (target) target.hidden = a.type !== 'move';
+      if (target) target.hidden = a.type !== 'move' && a.type !== 'siege' && a.type !== 'harass';
     }
     if (a.type === 'build') {
       const worth = f.querySelector<HTMLElement>('[data-build-worth]');
-      if (worth) worth.textContent = previewBuildingImpact(g, g.player, a.region, a.building).worth;
+      if (worth) {
+        const imp = previewBuildingImpact(g, g.player, a.region, a.building);
+        worth.textContent = imp.summary && imp.worth ? `${imp.summary}（${imp.worth}）` : imp.worth || imp.summary;
+      }
     }
     if (a.type === 'upgradeCity') {
       const statusEl = f.querySelector<HTMLElement>('[data-city-status]');
@@ -1003,7 +1069,8 @@ export function renderGovernment(
       const box = f.querySelector<HTMLElement>('[data-diplomacy-analysis]');
       if (box) {
         const info = analyzeDiplomacy(g, g.player, a.partner, a.kind, selected >= 0 ? selected : undefined, a.against);
-        box.textContent = `${info.summary}${info.routeHint ? '｜' + info.routeHint : ''}`;
+        const factorNote = info.factors.length ? `〔${info.factors.join(' · ')}〕` : '';
+        box.textContent = `${info.summary}${factorNote ? ' ' + factorNote : ''}${info.routeHint ? '｜' + info.routeHint : ''}`;
       }
     }
     const p = previewOrder(g, a);

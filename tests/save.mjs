@@ -17,6 +17,11 @@ test('存档轮换保留上季，写满或损坏时仍可读取完整进度', ()
   try {
     const g = createGame(generateWorld({ size: 480, nations: 32, seed: 119 }), { player: 0 });
     save(g);
+    assert.throws(() => save(g, null), /本地存储不可用/);
+    const invalid = structuredClone(g);
+    invalid.turn = 0;
+    assert.throws(() => save(invalid, globalThis.localStorage, false), /校验/);
+    assert.equal(savedGames().current.turn, 1);
     endTurn(g);
     save(g);
     assert.equal(savedGames().current.turn, 2);

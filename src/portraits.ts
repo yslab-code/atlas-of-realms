@@ -53,6 +53,9 @@ function post(g: Game, t: Talent) {
     return position[t.role] + ' · 外派谋略中';
   return position[t.role];
 }
+export function talentBadgeHtml(g: Game, t: Talent, subtitle?: string) {
+  return `<div class="memorial-speaker"><span class="portrait-thumb">${art(g, t)}</span><div><b>${esc(t.name)}</b><small>${discipline[t.focus]} · ${talentStanceNames[talentStance(t)]} · 忠心 ${talentLoyalty(t)}${subtitle ? ' · ' + esc(subtitle) : ''}</small></div></div>`;
+}
 export function talentRoster(g: Game) {
   const talents = g.nations[g.player].talents;
   if (!talents.length)

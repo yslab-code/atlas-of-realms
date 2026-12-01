@@ -163,7 +163,7 @@ test('v6.0: 多槽位存档、JSON 导入导出与局外成就/战绩殿堂闭�
   assert.equal(listSaveSlots(store).length, 0);
 
   // Achievements & Hall of Fame
-  assert.equal(ACHIEVEMENTS.length, 12);
+  assert.equal(ACHIEVEMENTS.length, 16);
   g.nations[0].gold = 700;
   g.victory = '疆域胜利：实控六成地区';
   const unlocked = evaluateAchievements(g, store);

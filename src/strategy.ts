@@ -8,6 +8,7 @@ import {
 } from './leaders.js';
 import {
   budgetCost,
+  fieldStrength,
   hasPact,
   openEdge,
   order,
@@ -16,6 +17,7 @@ import {
   tradeUnitPrice,
   type Army,
   type Game,
+  type LegionKind,
 } from './rules.js';
 
 export function desiredArmySize(g: Game, id: number) {
@@ -55,10 +57,23 @@ interface FrontCandidate {
 
 function provinceResistance(g: Game, target: number, obs: PublicObservation): number {
   const r = g.world.regions[target];
+  const p = g.provinces[target];
   const troops = obs.provinceTroops[target];
-  const fort = (g.provinces[target].buildings.fort ?? 0) * 12;
-  const terrainMod = r.terrain === '山地' ? 1.22 : r.terrain === '丘陵' ? 1.1 : 1;
-  return (22 + fort + troops * 1.12) * terrainMod;
+  const rawFort = p.buildings.fort ?? 0;
+  const siegeDmg = p.siegeDamage ?? 0;
+  const fort = Math.max(0, rawFort - siegeDmg) * 12;
+  const noFortPen = rawFort === 0 ? Math.min(10, siegeDmg * 5) : 0;
+  const sealBastion = (p.cityTier ?? 0) >= 6 && p.citySeal === 'bastion' ? 5 : 0;
+  const terrainMod = r.terrain === '山地' ? 1.22 : r.terrain === '丘陵' || r.terrain === '林地' ? 1.1 : 1;
+  const moraleMod = Math.max(0.88, Math.min(1.1, 0.88 + (p.morale / 100) * 0.22));
+  return (22 - noFortPen + fort + sealBastion + troops * 1.12 * moraleMod) * terrainMod;
+}
+function pickTerrainKind(g: Game, id: number, landCount: number, regionId: number): LegionKind {
+  const r = g.world.regions[regionId];
+  if (r.port) return 'navy';
+  if (r.terrain === '山地' || r.terrain === '林地') return 'archer';
+  if ((r.terrain === '平原' || r.terrain === '河谷') && g.nations[id].grain >= landCount * 28) return 'cavalry';
+  return 'infantry';
 }
 
 function collectFrontCandidates(
@@ -121,10 +136,27 @@ function collectFrontCandidates(
       }
 
       const resistance = provinceResistance(g, target, obs);
+      const archetype = n.leader?.archetype;
       let strategic = r.hub ? 6 : r.port ? 3 : 0;
       if (profile === '扩张') strategic += r.hub || r.port ? 5 : 2;
       if (profile === '商贸') strategic += r.port ? 10 : r.hub ? 6 : 0;
       if (profile === '守成') strategic += r.terrain === '山地' || r.terrain === '河谷' ? 6 : 0;
+      // Exploit undefended exposed flanks (troops === 0 & low fort), heightened for opportunist ('机会') leaders
+      if (obs.provinceTroops[target] === 0 && (g.provinces[target]?.buildings.fort ?? 0) <= 1) {
+        strategic += archetype === '机会' ? 22 : 12;
+      }
+      // Prioritize counter-striking enemy troops actively besieging or harassing friendly cities
+      if (
+        g.nations[host]?.armies.some(
+          (ea) =>
+            ea.region === target &&
+            ea.troops > 0 &&
+            ((ea.sieging !== undefined && regions[ea.sieging]?.owner === id) ||
+              (ea.harassing !== undefined && regions[ea.harassing]?.owner === id)),
+        )
+      ) {
+        strategic += 24;
+      }
       if (obs.nearVictoryNations.includes(host) && !hasPact(g, id, host, ['alliance', 'peace', 'truce'])) {
         strategic += 12;
       }
@@ -187,7 +219,7 @@ function updateLeaderGoal(
 
   // 1. Check urgent capital/core threat from publicly visible approaches or adjacent hostile forces
   const visibleThreat =
-    capital >= 0 ? obs.visibleApproaches.get(capital)?.[0] : undefined;
+    capital >= 0 ? obs.visibleApproaches.get(capital)?.find((a) => atWar(g, id, a.fromNation)) : undefined;
   if (visibleThreat) {
     const foeName = g.world.countries[visibleThreat.fromNation]?.name ?? '敌军';
     leader.goal = {
@@ -229,6 +261,18 @@ function updateLeaderGoal(
     if (achieved || stale) delete leader.goal;
   }
 
+  // 3.5 Recovery check when grain/troops are strained
+  if (n.grain < land.length * 22 || n.shortage > 0 || obs.nationTroops[id] < 40) {
+    leader.goal = {
+      kind: 'recover',
+      since: leader.goal?.kind === 'recover' ? leader.goal.since : g.turn,
+      reason: '粮兵承压，休养生息、充实仓廪',
+    };
+    leader.intent = '粮兵承压，优先休养生息、整备仓廪与求购余粮';
+    leader.intentDetail = `处事作风：${leader.style}。${leader.goal.reason}。`;
+    return;
+  }
+
   // 4. Pick or refresh concrete strategic goal
   if (front) {
     const tName = regions[front.target].name;
@@ -252,10 +296,16 @@ function updateLeaderGoal(
     return;
   }
 
-  // 5. Fallback peaceful/recovery intent
-  const nearRival = obs.nearVictoryNations.find((x) => x !== id && seat(g, x) >= 0);
+  // 5. Fallback ally / peaceful intent
+  const nearRival = obs.nearVictoryNations.find((x) => x !== id && seat(g, x) >= 0 && !hasPact(g, id, x, ['alliance', 'vassal']));
   if (nearRival !== undefined) {
     const rName = g.world.countries[nearRival].name;
+    leader.goal = {
+      kind: 'ally',
+      targetNation: nearRival,
+      since: leader.goal?.kind === 'ally' && leader.goal.targetNation === nearRival ? leader.goal.since : g.turn,
+      reason: `戒备${rName}坐大，寻盟固边以保均势`,
+    };
     leader.intent = `戒备${rName}坐大，寻盟固边以保均势`;
     leader.intentDetail = `处事作风：${leader.style}。${rName}疆域渐广，正在评估结盟与边防。`;
     return;
@@ -277,7 +327,7 @@ function updateLeaderGoal(
 }
 
 export function planDiplomacy(g: Game, id: number) {
-  if (g.world.options.scenario === 'tutorial' && !g.story?.ended) return;
+  if (g.story?.id === 'tutorial' && !g.story.ended) return;
   ensureLeaders(g);
   const n = g.nations[id],
     capital = seat(g, id);
@@ -317,6 +367,16 @@ export function planDiplomacy(g: Game, id: number) {
       if (askGold >= 25 && n.gold >= 20 && order(g, { type: 'treaty', partner: enemy, kind: 'peace', demandGold: askGold }, id).ok) return;
     }
   }
+  const goalKind = n.leader?.goal?.kind;
+  if (goalKind === 'recover' && (n.grain < land.length * 18 || obs.nationTroops[id] < 40)) {
+    const activeW = (g.wars ?? [])[0] ? (g.wars ?? []).find((w) => w.a === id || w.b === id) : undefined;
+    if (activeW) {
+      const enemy = activeW.a === id ? activeW.b : activeW.a;
+      const ind = Math.min(48, Math.max(0, n.gold - 40));
+      if (order(g, { type: 'treaty', partner: enemy, kind: 'peace', indemnity: ind }, id).ok) return;
+      if (order(g, { type: 'treaty', partner: enemy, kind: 'truce' }, id).ok) return;
+    }
+  }
   const candidates = [...neighbors].filter((other) => !atWar(g, id, other));
   if (!candidates.length) return;
 
@@ -331,10 +391,8 @@ export function planDiplomacy(g: Game, id: number) {
     );
     const otherNation = g.nations[other];
     const commonThreat = (g.wars ?? []).some(
-      (w) =>
-        ((w.a === id || w.b === id) && (atWar(g, other, w.a === id ? w.b : w.a) || otherNation.relations[w.a === id ? w.b : w.a] < 35)) ||
-        obs.nearVictoryNations.some((v) => v !== id && v !== other && !hasPact(g, other, v, ['alliance'])),
-    );
+      (w) => (w.a === id || w.b === id) && (atWar(g, other, w.a === id ? w.b : w.a) || otherNation.relations[w.a === id ? w.b : w.a] < 35),
+    ) || obs.nearVictoryNations.some((v) => v !== id && v !== other && !hasPact(g, other, v, ['alliance']));
     let score = rel + (otherNation.grain > 180 ? 12 : 0) + (commonThreat ? 18 : 0);
     if (oldTrade) {
       score += style === '守诺' ? 24 : -4;
@@ -362,18 +420,23 @@ export function planDiplomacy(g: Game, id: number) {
     }
   }
 
-  // 2. React to common threat / near-victory balancing (alliance & coalition)
+  // 2. React to common threat / 'ally' goal / near-victory balancing (alliance & coalition)
   const top = scored[0];
   if (!top) return;
+  const archetype = n.leader?.archetype;
   const cTargets = coalitionTargets(g, id);
-  if (cTargets.length && n.gold >= 50 && (g.turn + id) % 4 === 0) {
-    const hegemon = cTargets[0].nation;
+  const goalRival = goalKind === 'ally' ? n.leader?.goal?.targetNation : undefined;
+  const hegemon = goalRival ?? cTargets[0]?.nation;
+  if (hegemon !== undefined && n.gold >= 50 && ((g.turn + id) % (archetype === '纵横' ? 2 : 4) === 0 || goalKind === 'ally')) {
     const allyCand = scored.find(
       (s) => s.other !== hegemon && !hasPact(g, s.other, hegemon, ['alliance', 'vassal']) && !hasPact(g, id, s.other, ['coalition']),
     );
-    if (allyCand && order(g, { type: 'treaty', partner: allyCand.other, kind: 'coalition', against: hegemon }, id).ok) return;
+    if (allyCand && cTargets.some((ct) => ct.nation === hegemon) && order(g, { type: 'treaty', partner: allyCand.other, kind: 'coalition', against: hegemon }, id).ok) return;
+    if (goalKind === 'ally' && allyCand && allyCand.rel >= (archetype === '纵横' ? 48 : 55) && !allyCand.hasAlly && n.gold >= 40) {
+      if (order(g, { type: 'treaty', partner: allyCand.other, kind: 'alliance' }, id).ok) return;
+    }
   }
-  if (top.commonThreat && top.rel >= 58 && !top.hasAlly && n.gold >= 40) {
+  if ((top.commonThreat || archetype === '纵横') && top.rel >= (archetype === '纵横' ? 50 : 58) && !top.hasAlly && n.gold >= 40) {
     if (order(g, { type: 'treaty', partner: top.other, kind: 'alliance' }, id).ok) return;
   }
   if (
@@ -504,7 +567,9 @@ export function planFront(g: Game, id: number) {
   const n = g.nations[id],
     capital = seat(g, id),
     profile = personality(g, id);
-  if (capital < 0 || (g.world.options.scenario === 'tutorial' && !g.story?.ended)) return;
+  // These two introductory puzzles have a predetermined garrison or invasion.
+  const scriptedFront = g.challengeId === 'challenge_pass' || g.challengeId === 'challenge_hold';
+  if (capital < 0 || (g.story?.id === 'tutorial' && !g.story.ended) || (scriptedFront && !g.victory)) return;
 
   const diff = effectiveDifficulty(g, id);
   const obs = publicObservation(g, id);
@@ -539,19 +604,81 @@ export function planFront(g: Game, id: number) {
     }
   }
 
+  const archetype = n.leader?.archetype;
   const period = profile === '扩张' ? 7 : profile === '商贸' ? 13 : 18;
   const allyCall = allyFoes.size > 0 && wars.length === 0 && n.grain >= 70 && g.turn >= 6 && (g.turn + id) % 5 === 0;
   // In quick mode, even trade/defensive leaders contest territory faster once stable
   const quickBoost = g.playstyle === 'quick' && g.turn >= 4 && n.grain >= 90 && (g.turn + id) % 6 === 0;
+  const reformReady = archetype !== '改革' || (n.grain >= land.length * 16 && n.gold >= 60);
   const canExpand =
     !wars.length &&
+    reformReady &&
     (((g.turn >= 5 && (g.turn + 2 * id) % period === 0) || allyCall || quickBoost) && n.grain >= 35);
 
-  const idleArmies = n.armies.filter((a) => a.target === null && a.troops > 0).sort((a, b) => b.troops - a.troops);
+  // Tactical retreat for starving or critically low-morale armies away from capital
+  for (const a of n.armies) {
+    if (a.troops <= 0 || a.target !== null) continue;
+    const lowMorale = (a.morale ?? 80) < 35;
+    const starvingSpot = (g.provinces[a.region]?.food ?? 0) < 5 && n.grain < 40;
+    if (a.region !== capital && (lowMorale || starvingSpot)) {
+      if (order(g, { type: 'retreat', army: a.id }, id).ok) continue;
+    }
+  }
+
+  const idleArmies = n.armies.filter((a) => a.target === null && a.sieging === undefined && a.troops > 0 && (a.lockedUntil ?? 0) < g.turn).sort((a, b) => b.troops - a.troops);
   if (!idleArmies.length) {
-    if (!n.armies.length) order(g, { type: 'recruit', region: capital, amount: 55 }, id);
+    if (!n.armies.length) order(g, { type: 'recruit', region: capital, amount: 55, kind: pickTerrainKind(g, id, land.length, capital) }, id);
     updateLeaderGoal(g, id, land, obs, undefined);
     return;
+  }
+
+  // Cover an approaching field army before reserving troops for sieges or expansion.
+  const inbound = (obs.visibleApproaches.get(capital) ?? []).filter((a) => atWar(g, id, a.fromNation));
+  const threat = inbound.reduce((sum, a) => sum + a.troops, 0);
+  if (threat > 0) {
+    let cover = n.armies.reduce((sum, a) => sum + (a.target === capital || (a.region === capital && a.target === null) ? a.troops : 0), 0);
+    for (const army of idleArmies) {
+      if (cover >= threat) break;
+      if (army.region === capital || !g.world.regions[army.region].neighbors.includes(capital) || !openEdge(g, army.region, capital)) continue;
+      if (order(g, { type: 'move', army: army.id, target: capital }, id).ok) cover += army.troops;
+    }
+  }
+
+  // Relieve besieged or harassed friendly provinces before distant expansion
+  const threatenedRegions: { targetCity: number; besiegerPos?: number }[] = [];
+  for (let host = 0; host < g.nations.length; host++) {
+    if (host === id) continue;
+    for (const ea of g.nations[host].armies) {
+      if (ea.troops <= 0) continue;
+      const besieged = ea.sieging !== undefined && g.world.regions[ea.sieging]?.owner === id ? ea.sieging : ea.harassing !== undefined && g.world.regions[ea.harassing]?.owner === id ? ea.harassing : undefined;
+      if (besieged !== undefined) threatenedRegions.push({ targetCity: besieged, besiegerPos: ea.region });
+    }
+  }
+  for (const th of threatenedRegions) {
+    const striker =
+      th.besiegerPos !== undefined
+        ? idleArmies.find(
+            (a) =>
+              a.target === null &&
+              g.world.regions[a.region]?.neighbors.includes(th.besiegerPos!) &&
+              openEdge(g, a.region, th.besiegerPos!) &&
+              a.troops >= obs.provinceTroops[th.besiegerPos!] * 0.85,
+          )
+        : undefined;
+    if (striker && th.besiegerPos !== undefined && order(g, { type: 'move', army: striker.id, target: th.besiegerPos }, id).ok) {
+      continue;
+    }
+    const reinforcer = idleArmies.find(
+      (a) =>
+        a.target === null &&
+        a.region !== th.targetCity &&
+        g.world.regions[a.region]?.neighbors.includes(th.targetCity) &&
+        openEdge(g, a.region, th.targetCity) &&
+        a.region !== capital,
+    );
+    if (reinforcer) {
+      order(g, { type: 'move', army: reinforcer.id, target: th.targetCity }, id);
+    }
   }
 
   // Always inspect top candidate for intent/goal updates
@@ -567,7 +694,8 @@ export function planFront(g: Game, id: number) {
 
   for (let k = 0; k < dispatches; k++) {
     const army = idleArmies[k];
-    if (n.armies.some((a) => a !== army && a.region === army.region && a.target === null)) {
+    if (army.target !== null) continue;
+    if (n.armies.some((a) => a !== army && a.region === army.region && a.target === null && a.sieging === undefined)) {
       order(g, { type: 'merge', army: army.id }, id);
     }
     const cands = collectFrontCandidates(g, id, army, canExpand, allyFoes, obs, diff, maxCands);
@@ -585,7 +713,7 @@ export function planFront(g: Game, id: number) {
     // Capital defense check strictly using PUBLIC observation (no reading hidden unmoved player targets!)
     const capitalUnderVisibleThreat =
       army.region === capital &&
-      ((obs.visibleApproaches.get(capital)?.length ?? 0) > 0 ||
+      (threat > 0 ||
         g.world.regions[capital].neighbors.some(
           (nb) => atWar(g, id, g.world.regions[nb].owner) && obs.provinceTroops[nb] >= army.troops * 0.6,
         ));
@@ -599,8 +727,29 @@ export function planFront(g: Game, id: number) {
 
     const mult = diff === 'easy' ? 1.25 : profile === '扩张' ? 0.9 : 1.1;
     const required = front.resistance * mult;
+    const effPower = fieldStrength(g, id, army, false, n.grain, false, undefined, front.target);
 
-    if (army.troops < required) {
+    if (effPower < required) {
+      // Hard/Expert synchronized 2-army converging flank attack when two idle adjacent armies suffice together
+      if ((diff === 'hard' || diff === 'expert') && front.distance === 1 && !hasPact(g, id, front.host, ['trade', 'passage'])) {
+        const wing = idleArmies.find(
+          (b) =>
+            b.id !== army.id && b.target === null &&
+            b.region !== army.region &&
+            g.world.regions[b.region]?.neighbors.includes(front.target) &&
+            openEdge(g, b.region, front.target),
+        );
+        if (wing) {
+          const wingPower = fieldStrength(g, id, wing, false, n.grain, false, undefined, front.target);
+          const minShare = (army.troops + wing.troops) * 0.2;
+          if (army.troops >= minShare && wing.troops >= minShare && (effPower + wingPower) * 1.12 >= required) {
+            if (order(g, { type: 'move', army: army.id, target: front.target }, id).ok) {
+              order(g, { type: 'move', army: wing.id, target: front.target }, id);
+              continue;
+            }
+          }
+        }
+      }
       if ((diff === 'hard' || diff === 'expert') && front.distance === 1 && atWar(g, id, front.host) &&
           (g.provinces[front.target].buildings.fort ?? 0) >= 2 && (g.provinces[front.target].siegeDamage ?? 0) < 2 &&
           army.troops >= Math.max(20, Math.ceil(obs.provinceTroops[front.target] / 2)) && n.grain >= 20) {
@@ -621,6 +770,7 @@ export function planFront(g: Game, id: number) {
               type: 'recruit',
               region: front.home,
               amount: Math.min(cap - army.troops, 65, Math.max(25, Math.ceil(required - army.troops))),
+              kind: pickTerrainKind(g, id, land.length, front.home),
             },
             id,
           );

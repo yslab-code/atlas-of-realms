@@ -1,5 +1,5 @@
 // Explain one concrete route using the same terrain and treaty checks as quarterly settlement.
-import { hasPact, openEdge, provinceFood, seat, supplyRoute, type Game } from './rules.js';
+import { hasPact, isLongSupply, openEdge, provinceFood, seat, supplyRoute, type Game } from './rules.js';
 
 export interface ThreatLink {
   target: number;
@@ -152,8 +152,10 @@ export function describeSupply(
   if (origin < 0) return { text: '国内已无可用的供粮起点。', blocks: [] };
   if (origin === target) return { text: '本国供粮起点。', blocks: [] };
   const open = supplyRoute(g, g.player, origin, target);
-  if (open.length)
-    return { text: '补给通路畅通，经过 ' + open.length + ' 区。', blocks: [] };
+  if (open.length) {
+    const longWarn = isLongSupply(g, g.player, target) ? '（远线补给 >6 跳：驻军战力 −6%，可升府城缩短统筹距）' : '';
+    return { text: '补给通路畅通，经过 ' + open.length + ' 区' + longWarn + '。', blocks: [] };
+  }
   const prev = new Int32Array(regions.length);
   prev.fill(-1);
   prev[origin] = origin;

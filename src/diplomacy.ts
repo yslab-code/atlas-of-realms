@@ -1,6 +1,8 @@
-import {evacuateStrandedArmies, hasPact, seat, supplyRoute, treatyNames, type Game, type Nation, type Action, type Pact, type Result} from './rules.js';
+import {evacuateStrandedArmies, hasPact, recordSeasonEvent, seat, supplyRoute, treatyNames, type Game, type Nation, type Action, type Pact, type Result} from './rules.js';
+import { leaderIntentSummary } from './leaders.js';
 
-export interface War {a:number;b:number;since:number}
+export type WarGoal = 'border' | 'trade' | 'containment' | 'conquest';
+export interface War {a:number;b:number;since:number;goal?:WarGoal;capturedA?:number;capturedB?:number}
 type Bilateral = {a:number;b:number};
 const pair=(p:Bilateral,a:number,b:number)=>(p.a===a&&p.b===b)||(p.a===b&&p.b===a);
 const clamp=(value:number)=>Math.max(0,Math.min(100,value));
@@ -9,10 +11,22 @@ const accepted=(message:string):Result=>({ok:true,message});
 const armySize=(n:Nation)=>n.armies.reduce((sum,a)=>sum+a.troops,0);
 export function reputation(n:Nation){return n.reputation??60;}
 export function atWar(g:Game,a:number,b:number){return (g.wars??[]).some(w=>pair(w,a,b));}
+export function recordWarCapture(g:Game,attacker:number,defender:number){
+ const w=(g.wars??[]).find(x=>pair(x,attacker,defender));
+ if(!w)return;
+ if(w.a===attacker)w.capturedA=(w.capturedA??0)+1;
+ else w.capturedB=(w.capturedB??0)+1;
+}
 export function warScore(g:Game,actor:number,partner:number){
  const recent=(g.warBattles??[]).filter(b=>b.turn>=g.turn-8&&pair(b,actor,partner));
  let pts=0;
  for(const b of recent)pts+=b.winner===actor?8:-8;
+ const war=(g.wars??[]).find(w=>pair(w,actor,partner));
+ if(war){
+  const mine=war.a===actor?(war.capturedA??0):(war.capturedB??0);
+  const theirs=war.a===actor?(war.capturedB??0):(war.capturedA??0);
+  pts+=(mine-theirs)*10;
+ }
  const n=g.nations[actor],other=g.nations[partner];
  if(n&&other){
   const diff=armySize(n)-armySize(other);
@@ -93,7 +107,7 @@ function renege(g:Game,actor:number,partner:number){
   g.treaties=g.treaties.filter(t=>!pair(t,actor,partner));
 }
 type DiplomaticOrder=Extract<Action,{type:'treaty'|'declare'|'breakPact'|'dissolveAlliance'|'ultimatum'|'gift'}>;
-export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,consent=false):Result{
+export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,consent=false,callAllies=true):Result{
   const partner=a.partner,n=g.nations[actor],other=g.nations[partner];
   if(!Number.isInteger(partner)||actor===partner||!other||seat(g,partner)<0||seat(g,actor)<0)return rejected('请选择仍有领土的外国');
   const contracts=g.treaties.filter(t=>pair(t,actor,partner));
@@ -183,12 +197,39 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
     if(apply){
       if(contracts.length)renege(g,actor,partner);
       if(a.type==='declare'){
-        if(!war)(g.wars??=[]).push({a:actor,b:partner,since:g.turn});
+        if(!war)(g.wars??=[]).push({a:actor,b:partner,since:g.turn,...(a.goal?{goal:a.goal}:{})});
+        if(actor===g.player&&callAllies)(g.feats??={}).declaredWars=(g.feats.declaredWars??0)+1;
         n.relations[partner]=other.relations[actor]=Math.min(12,n.relations[partner]);
       }
       g.offers=g.offers.filter(o=>!(o.from===actor&&o.action.partner===partner||o.from===partner&&o.action.partner===actor));
       evacuateStrandedArmies(g,actor,partner);
-      if(actor===g.player||partner===g.player)g.report.push(g.world.countries[actor].name+(a.type==='declare'?'向':'解除与')+country+(a.type==='declare'?'宣战':'的条约')+cost+'。');
+      if(actor===g.player||partner===g.player){
+        const msg=g.world.countries[actor].name+(a.type==='declare'?'向':'解除与')+country+(a.type==='declare'?'宣战':'的条约')+cost+'。';
+        g.report.push(msg);
+        if(a.type==='declare'){
+          const pSeat=seat(g,partner),aSeat=seat(g,actor);
+          recordSeasonEvent(g,{kind:'diplomacy',subkind:'war',actorNation:actor,targetNation:partner,isPlayerInvolved:true,major:true,title:`${g.world.countries[actor].name}向${country}宣战`,summary:msg,...(pSeat>=0?{region:pSeat}:{}),...(aSeat>=0?{from:aSeat}:{}),delta:'宣战'});
+        }
+      }
+      if(a.type==='declare'&&callAllies&&!(g.story?.id==='tutorial'&&!g.story.ended)){
+        for(let ally=0;ally<g.nations.length;ally++){
+          if(ally===actor||ally===partner||seat(g,ally)<0)continue;
+          const hasDefensePact=g.treaties.some(t=>!t.dissolving&&t.remaining>0&&pair(t,ally,partner)&&(t.kind==='alliance'||(t.kind==='coalition'&&t.against===actor)));
+          if(!hasDefensePact)continue;
+          if(atWar(g,ally,actor)||hasPact(g,ally,actor,['truce','alliance','vassal']))continue;
+          const allyNat=g.nations[ally];
+          if(!allyNat||allyNat.grain<30||armySize(allyNat)<35)continue;
+          negotiate(g,{type:'declare',partner:actor,goal:'containment'},ally,true,true,false);
+          allyNat.relations[partner]=other.relations[ally]=clamp(allyNat.relations[partner]+6);
+          const allyName=g.world.countries[ally].name;
+          if(actor===g.player||partner===g.player||ally===g.player){
+            const ctaMsg=`盟约响应：${allyName}依${hasPact(g,ally,partner,['alliance'])?'同盟':'合纵'}之约向${g.world.countries[actor].name}宣战，驰援${country}！`;
+            g.report.push(ctaMsg);
+            const aSeat=seat(g,actor),allySeat=seat(g,ally);
+            recordSeasonEvent(g,{kind:'diplomacy',subkind:'war',actorNation:ally,targetNation:actor,isPlayerInvolved:true,major:true,title:`${allyName}践约援战`,summary:ctaMsg,...(aSeat>=0?{region:aSeat}:{}),...(allySeat>=0?{from:allySeat}:{}),delta:'践约合兵'});
+          }
+        }
+      }
     }
     return accepted((a.type==='declare'?'向'+country+'宣战':'解除与'+country+'的条约')+cost);
   }
@@ -290,7 +331,13 @@ export function negotiate(g:Game,a:DiplomaticOrder,actor:number,apply:boolean,co
       for(const army of g.nations[from].armies){
         if(army.target!==null&&g.world.regions[army.target].owner===to){army.target=null;army.defending=true;}
         if(army.sieging!==undefined&&g.world.regions[army.sieging].owner===to){delete army.sieging;army.defending=true;}
+        if(army.harassing!==undefined&&g.world.regions[army.harassing].owner===to){delete army.harassing;army.defending=true;}
       }
+    }
+    if(actor===g.player||partner===g.player){
+      const majorTreaty=a.kind==='peace'||a.kind==='alliance'||a.kind==='coalition'||a.kind==='vassal'||a.kind==='marriage';
+      const pSeat=seat(g,partner),aSeat=seat(g,actor);
+      recordSeasonEvent(g,{kind:'diplomacy',subkind:'treaty',actorNation:actor,targetNation:partner,isPlayerInvolved:true,major:majorTreaty,title:`${g.world.countries[actor].name}与${country}${treatyNames[a.kind]}`,summary:`双方正式缔结${treatyNames[a.kind]}之约（${duration} 季）。`,...(pSeat>=0?{region:pSeat}:{}),...(aSeat>=0?{from:aSeat}:{}),delta:treatyNames[a.kind]});
     }
   }
   const terms=(indemnity?(a.kind==='peace'?'，赔款 ':'，附礼 ')+indemnity+' 金':'')+(cede!==undefined?'，割让'+g.world.regions[cede].name:'')+(demandGold?'，索赔 '+demandGold+' 金':'')+(demandRegion!==undefined?'，索割'+g.world.regions[demandRegion].name:'')+(a.kind==='coalition'&&a.against!==undefined?'（防'+g.world.countries[a.against].name+'）':'');
@@ -410,4 +457,82 @@ export function analyzeDiplomacy(g:Game,actor:number,partner:number,kind:Pact,ta
     ?`当前愿签${treatyNames[kind]}${consequence}（综合 ${score} ≥ ${threshold}）`
     :`当前拒绝${treatyNames[kind]}：综合 ${score}，尚差 ${gap}${counterOffer?`（${counterOffer.label}）`:'（可先遣使修好或另择他策）'}`;
   return {willing,score,threshold,status,summary,factors,routeHint,counterOffer};
+}
+
+export interface DiplomaticProfile {
+  relation: number;
+  trust: number;
+  threat: number;
+  tradeInterest: number;
+  dependency: number;
+  attitudeLabel: string;
+  strategicIntent: string;
+}
+
+export function diplomaticProfile(g: Game, actor: number, partner: number): DiplomaticProfile {
+  const n = g.nations[actor],
+    other = g.nations[partner];
+  if (!n || !other || actor === partner) {
+    return { relation: 0, trust: 0, threat: 0, tradeInterest: 0, dependency: 0, attitudeLabel: '中立', strategicIntent: '' };
+  }
+  const relation = n.relations[partner] ?? 50;
+  const trust = reputation(other);
+  const myTroops = Math.max(20, armySize(n));
+  const theirTroops = armySize(other);
+  const borders = g.world.regions.some(
+    (r) => r.owner === actor && r.neighbors.some((nb) => g.world.regions[nb]?.owner === partner),
+  );
+  const actorCaptures = (g.recentCaptures ?? []).filter((c) => c.nation === actor && c.turn >= g.turn - 8).length;
+  const partnerCaptures = (g.recentCaptures ?? []).filter((c) => c.nation === partner && c.turn >= g.turn - 8).length;
+  const inWar = atWar(g, actor, partner);
+  const threat = clamp(
+    Math.round(
+      (inWar ? 35 : 0) +
+        (borders ? 18 : 4) +
+        Math.min(30, (theirTroops / myTroops) * 18) +
+        Math.min(18, (actorCaptures + partnerCaptures) * 5) -
+        (hasPact(g, actor, partner, ['alliance', 'marriage', 'vassal']) ? 24 : 0),
+    ),
+  );
+  const activeTrades = g.trades.filter(
+    (t) => (t.buyer === actor && t.seller === partner) || (t.seller === actor && t.buyer === partner),
+  );
+  const prof = personality(g, partner);
+  const grainComplement =
+    (n.grain < 90 && other.grain > 130) || (other.grain < 90 && n.grain > 130) ? 20 : 0;
+  const tradeInterest = clamp(
+    Math.round(
+      25 +
+        (prof === '商贸' ? 22 : 8) +
+        grainComplement +
+        Math.min(24, activeTrades.length * 14) +
+        (hasPact(g, actor, partner, ['trade', 'alliance']) ? 16 : 0) -
+        (inWar ? 35 : 0),
+    ),
+  );
+  const dependency = clamp(
+    Math.round(
+      activeTrades.length * 22 +
+        (hasPact(g, actor, partner, ['vassal']) ? 45 : 0) +
+        (hasPact(g, actor, partner, ['alliance']) ? 24 : 0) +
+        (hasPact(g, actor, partner, ['passage']) ? 15 : 0),
+    ),
+  );
+  let attitudeLabel = '平淡观望';
+  if (inWar) attitudeLabel = '兵戎相见';
+  else if (hasPact(g, actor, partner, ['alliance', 'marriage']) && threat < 35) attitudeLabel = '亲密盟好';
+  else if (relation >= 60 && threat >= 55) attitudeLabel = '友好而戒备';
+  else if (relation >= 58) attitudeLabel = '互利友邦';
+  else if (threat >= 60 || relation < 30) attitudeLabel = '警惕对峙';
+  else if (tradeInterest >= 60) attitudeLabel = '重商观望';
+  const intent = leaderIntentSummary(g, partner);
+  return {
+    relation,
+    trust,
+    threat,
+    tradeInterest,
+    dependency,
+    attitudeLabel,
+    strategicIntent: intent.headline,
+  };
 }

@@ -50,11 +50,32 @@ export const CHALLENGES: ChallengeInfo[] = [
     goalSummary: '升设府城完工后，府城与邻城在同一个冬季均足粮无饥即胜。',
     deadline: 12,
   },
+  {
+    id: 'challenge_underdog',
+    title: '小国逆袭',
+    subtitle: '十二季题 · 仅存二城破六城强敌',
+    goalSummary: '十二季内夺回至 ≥4 城，或以战逼和停战并持有 ≥3 城即胜。',
+    deadline: 12,
+  },
+  {
+    id: 'challenge_coalition',
+    title: '合纵连横',
+    subtitle: '十二季题 · 结盟合纵制衡强藩',
+    goalSummary: '十二季内缔结防敌「合纵」约或同时保有 ≥2 份现役同盟且守住本境即胜。',
+    deadline: 12,
+  },
+  {
+    id: 'challenge_empire',
+    title: '帝国之困',
+    subtitle: '十二季题 · 广土财赤与边患稳局',
+    goalSummary: '第 8 季起实控 ≥10 城、国库 ≥100 金、全境无饥且平均民心 ≥55 即胜。',
+    deadline: 12,
+  },
 ];
 
 export const recommendedQuickSeeds = [1024, 2024, 6144, 666, 1333];
 
-export function createChallenge(id: ChallengeId, seed = 501): Game {
+export function createChallenge(id: ChallengeId, seed = id === 'challenge_coalition' ? 731 : id === 'challenge_empire' ? 842 : 501): Game {
   if (id === 'challenge_pass') {
     const w = generateWorld({ scenario: 'tutorial', seed });
     w.regions[3].name = '东关';
@@ -101,8 +122,8 @@ export function createChallenge(id: ChallengeId, seed = 501): Game {
     g.provinces[3].buildings.fort = 1;
     g.provinces[3].food = 34;
     g.nations[0].armies = [
-      { id: 0, region: 3, troops: 92, target: null, defending: true },
-      { id: 1, region: 0, troops: 72, target: null, defending: true },
+      { id: 0, region: 3, troops: 48, target: null, defending: true },
+      { id: 1, region: 0, troops: 116, target: null, defending: true },
     ];
     g.nations[0].nextArmy = 2;
     // Main enemy army visibly marching toward West Pass
@@ -136,24 +157,133 @@ export function createChallenge(id: ChallengeId, seed = 501): Game {
     return g;
   }
 
-  // challenge_prefecture
-  const w = generateWorld({ scenario: 'tutorial', seed });
-  for (const r of w.regions) r.owner = r.id < 4 ? 0 : 1;
-  w.regions[0].name = '河阳重镇';
-  w.regions[1].name = '青田';
+  if (id === 'challenge_prefecture') {
+    const w = generateWorld({ scenario: 'tutorial', seed });
+    for (const r of w.regions) r.owner = r.id < 4 ? 0 : 1;
+    w.regions[0].name = '河阳重镇';
+    w.regions[1].name = '青田';
+    const g = createGame(w, { player: 0, playstyle: 'challenge', challenge: id, disaster: 0 });
+    g.provinces[0].cityTier = 3;
+    g.provinces[0].deeds = { stableHistory: [1, 1, 1], reliefSeasons: 0, tradeSeasons: 0, defenseSeasons: 0, garrisonStreak: 0, schoolSeasons: 0 };
+    g.provinces[0].buildings.warehouse = 2;
+    g.provinces[0].buildings.market = 1;
+    g.provinces[0].morale = 68;
+    g.provinces[0].food = 42;
+    g.provinces[1].food = 18;
+    g.nations[0].gold = 220;
+    g.nations[0].goods = 90;
+    g.nations[0].grain = 150;
+    g.challengeMeta = { town: 0, neighbor: 1, deadline: 12 };
+    g.report = ['【挑战 · 新府过冬】河阳重镇已具二类三级工程且民心达标。须核准升设府城（80金35物、工期2季），并使河阳与青田在升府后的同一个冬季均无缺粮（限 12 季）。'];
+    return g;
+  }
+
+  if (id === 'challenge_underdog') {
+    const w = generateWorld({ scenario: 'tutorial', seed });
+    for (const r of w.regions) r.owner = r.id <= 1 ? 0 : 1;
+    w.regions[0].name = '孤都';
+    w.regions[1].name = '前隘';
+    w.regions[2].name = '东川';
+    w.regions[3].name = '石门';
+    w.countries[1].capital = 5;
+    const g = createGame(w, { player: 0, playstyle: 'challenge', challenge: id, disaster: 0 });
+    g.wars = [{ a: 0, b: 1, since: 1 }];
+    g.nations[0].relations[1] = g.nations[1].relations[0] = 15;
+    g.nations[0].gold = 280;
+    g.nations[0].grain = 200;
+    g.nations[0].goods = 90;
+    g.provinces[1].buildings.fort = 1;
+    g.nations[0].armies = [
+      { id: 0, region: 1, troops: 115, kind: 'cavalry', morale: 92, veterancy: 1, target: null, defending: true },
+      { id: 1, region: 0, troops: 75, kind: 'archer', morale: 88, veterancy: 1, target: null, defending: true },
+    ];
+    g.nations[0].nextArmy = 2;
+    g.nations[1].armies = [
+      { id: 0, region: 2, troops: 44, morale: 74, target: null, defending: true },
+      { id: 1, region: 3, troops: 48, morale: 76, target: null, defending: true },
+      { id: 2, region: 5, troops: 68, morale: 80, target: null, defending: true },
+    ];
+    g.nations[1].nextArmy = 3;
+    g.challengeMeta = { rival: 1, deadline: 12 };
+    g.report = ['【挑战 · 小国逆袭】仅余二城面对六城强敌，可善用骑兵机动夺城或截粮消耗敌军，十二季内实控至 ≥4 城，或停战和谈且保有 ≥3 城即胜。'];
+    return g;
+  }
+
+  if (id === 'challenge_coalition') {
+    const w = generateWorld({ size: 16, nations: 4, seed, kind: 'random', style: 'continent' });
+    const caps = new Set(w.countries.map((c) => c.capital));
+    // Ensure nation 1 holds at least 7 provinces so it clearly triggers hegemon status
+    let n1Count = w.regions.filter((r) => r.owner === 1).length;
+    for (const r of w.regions) {
+      if (n1Count >= 7) break;
+      if (r.owner !== 1 && !caps.has(r.id) && r.neighbors.some((v) => w.regions[v].owner === 1)) {
+        r.owner = 1;
+        n1Count++;
+      }
+    }
+    const g = createGame(w, { player: 0, playstyle: 'challenge', challenge: id, disaster: 0 });
+    g.wars = [{ a: 0, b: 1, since: 1 }];
+    g.recentCaptures = [
+      { nation: 1, turn: 1 },
+      { nation: 1, turn: 1 },
+      { nation: 1, turn: 1 },
+    ];
+    g.nations[0].gold = 420;
+    g.nations[0].grain = 240;
+    g.nations[0].goods = 120;
+    g.nations[0].reputation = 72;
+    g.nations[0].relations[1] = g.nations[1].relations[0] = 12;
+    for (const ally of [2, 3]) {
+      g.nations[0].relations[ally] = g.nations[ally].relations[0] = 58;
+      g.nations[ally].relations[1] = g.nations[1].relations[ally] = 22;
+    }
+    const minInit = w.regions.filter((r) => r.owner === 0).length;
+    g.challengeMeta = { hegemon: 1, minInit, deadline: 12 };
+    g.report = ['【挑战 · 合纵连横】霸主兵临城下且近吞诸邑。十二季内须与邻邦缔结针对强敌的「合纵」约（或同盟数 ≥2）并稳住开局领土即胜。'];
+    return g;
+  }
+
+  // challenge_empire
+  const w = generateWorld({ size: 20, nations: 3, seed, kind: 'random', style: 'continent' });
+  const otherCaps = new Set([w.countries[1].capital, w.countries[2].capital]);
+  const bfsQueue = [w.countries[0].capital];
+  const empireSet = new Set<number>(bfsQueue);
+  for (let i = 0; i < bfsQueue.length && empireSet.size < 11; i++) {
+    const cur = bfsQueue[i];
+    for (const nb of w.regions[cur].neighbors) {
+      if (!empireSet.has(nb) && !otherCaps.has(nb) && empireSet.size < 11) {
+        empireSet.add(nb);
+        bfsQueue.push(nb);
+      }
+    }
+  }
+  for (const r of w.regions) {
+    if (empireSet.has(r.id)) r.owner = 0;
+    else if (r.owner === 0) r.owner = r.id % 2 === 0 ? 1 : 2;
+  }
   const g = createGame(w, { player: 0, playstyle: 'challenge', challenge: id, disaster: 0 });
-  g.provinces[0].cityTier = 3;
-  g.provinces[0].deeds = { stableHistory: [1, 1, 1], reliefSeasons: 0, tradeSeasons: 0, defenseSeasons: 0, garrisonStreak: 0, schoolSeasons: 0 };
-  g.provinces[0].buildings.warehouse = 2;
-  g.provinces[0].buildings.market = 1;
-  g.provinces[0].morale = 68;
-  g.provinces[0].food = 42;
-  g.provinces[1].food = 18;
-  g.nations[0].gold = 220;
-  g.nations[0].goods = 90;
-  g.nations[0].grain = 150;
-  g.challengeMeta = { town: 0, neighbor: 1, deadline: 12 };
-  g.report = ['【挑战 · 新府过冬】河阳重镇已具二类三级工程且民心达标。须核准升设府城（80金35物、工期2季），并使河阳与青田在升府后的同一个冬季均无缺粮（限 12 季）。'];
+  const ownRegs = w.regions.filter((r) => r.owner === 0);
+  g.nations[0].gold = 45;
+  g.nations[0].grain = 135;
+  g.nations[0].goods = 45;
+  g.nations[0].tax = 2;
+  for (let i = 0; i < ownRegs.length; i++) {
+    const rid = ownRegs[i].id;
+    g.provinces[rid].morale = i < 4 ? 46 : 58;
+    if (i < 2 && rid !== w.countries[0].capital) {
+      g.provinces[rid].retainedTax = true;
+      g.provinces[rid].food = 6;
+    }
+  }
+  const borderEnemy = w.regions.find((r) => r.owner === 1 && r.neighbors.some((v) => w.regions[v].owner === 0));
+  const targetFront = borderEnemy ? w.regions.find((r) => r.owner === 0 && r.neighbors.includes(borderEnemy.id)) : ownRegs[0];
+  g.wars = [{ a: 0, b: 1, since: 1 }];
+  if (borderEnemy && targetFront) {
+    g.nations[1].armies = [{ id: 0, region: borderEnemy.id, troops: 92, morale: 82, target: targetFront.id, against: 0, defending: false }];
+    g.nations[1].nextArmy = 1;
+  }
+  g.challengeMeta = { deadline: 12, holdTurn: 8 };
+  g.report = ['【挑战 · 帝国之困】广土十一城却国库匮乏、边城民怨且外患压境。请整顿税制、收权调粮、化解危机：第 8~12 季任一季达实控 ≥10 城、国库 ≥100 金、全境无饥且平均民心 ≥55 即胜。'];
   return g;
 }
 
@@ -180,7 +310,7 @@ export function challengeObjectives(g: Game): Objective[] {
   if (id === 'challenge_hold') {
     const gate = meta.gate ?? 3,
       enemy = meta.enemyMain ?? 1;
-    const pacified = Number(Boolean(meta.mainAttackRepelled) || !atWar(g, g.player, enemy));
+    const pacified = Number(Boolean(meta.mainAttackRepelled) || (!atWar(g, g.player, enemy) && !hasPact(g, g.player, enemy, ['truce'])));
     return [
       { text: '化解敌主攻或达成结束战争和约', current: pacified, target: 1, regions: [gate] },
       { text: '有粮守稳西关连续季度', current: meta.heldStreak ?? 0, target: 2, regions: [gate] },
@@ -192,13 +322,44 @@ export function challengeObjectives(g: Game): Objective[] {
       { text: '实际交割分布季度', current: meta.tradeSeasons ?? 0, target: 4, regions: [] },
     ];
   }
+  if (id === 'challenge_underdog') {
+    const own = g.world.regions.filter((r) => r.owner === g.player);
+    const rival = meta.rival ?? 1;
+    const peaceHeld = Number(!atWar(g, g.player, rival) && own.length >= 3);
+    return [
+      { text: '实控城池扩至四城', current: own.length, target: 4, regions: own.map((r) => r.id) },
+      { text: '或停战定边且持 ≥3 城', current: peaceHeld, target: 1, regions: [] },
+    ];
+  }
+  if (id === 'challenge_coalition') {
+    const hegemon = meta.hegemon ?? 1;
+    const own = g.world.regions.filter((r) => r.owner === g.player);
+    const hasCoal = g.treaties.filter((t) => (t.a === g.player || t.b === g.player) && t.kind === 'coalition' && (t.against === undefined || t.against === hegemon)).length;
+    const allies = g.treaties.filter((t) => (t.a === g.player || t.b === g.player) && t.kind === 'alliance').length;
+    const minInit = Math.max(1, meta.minInit ?? own.length);
+    return [
+      { text: '缔结抗强合纵约（或 ≥2 同盟）', current: hasCoal >= 1 ? 1 : Math.min(1, Math.floor(allies / 2)), target: 1, regions: [seat(g, g.player)].filter((x) => x >= 0) },
+      { text: '守住开局基本疆土', current: own.length, target: minInit, regions: own.map((r) => r.id) },
+    ];
+  }
+  if (id === 'challenge_empire') {
+    const own = g.world.regions.filter((r) => r.owner === g.player);
+    const avgMorale = own.length ? Math.round(own.reduce((s, r) => s + g.provinces[r.id].morale, 0) / own.length) : 0;
+    const noFamine = Number(own.every((r) => g.provinces[r.id].food > 0));
+    return [
+      { text: '坚持稳局至第 8 季以上', current: Math.min(8, g.turn), target: 8, regions: [] },
+      { text: '实控至少 10 城', current: own.length, target: 10, regions: own.map((r) => r.id) },
+      { text: '国库整顿至 ≥100 金', current: g.nations[g.player]?.gold ?? 0, target: 100, regions: [] },
+      { text: '全境无饥且平均民心 ≥55', current: noFamine ? avgMorale : 0, target: 55, regions: [] },
+    ];
+  }
   // challenge_prefecture
   const town = meta.town ?? 0,
     neighbor = meta.neighbor ?? 1;
-  const upgraded = Number((g.provinces[town]?.cityTier ?? 0) >= 4);
+  const upgraded = Number(g.world.regions[town]?.owner === g.player && (g.provinces[town]?.cityTier ?? 0) >= 4);
   const season = (g.turn - 1) % 4;
   const winterReady = Number(
-    upgraded &&
+    upgraded && g.world.regions[neighbor]?.owner === g.player &&
       season === 3 &&
       g.provinces[town].food >= 10 &&
       g.provinces[neighbor].food >= 10 &&
@@ -240,14 +401,12 @@ export function advanceChallenge(g: Game): void {
     const enemyAttackingGate = g.nations[enemy]?.armies.some((a) => a.target === gate && a.troops > 0) ?? false;
     const peaceEnded = !atWar(g, g.player, enemy) && !hasPact(g, g.player, enemy, ['truce']);
     const repelled = Boolean(meta.mainAttackRepelled) || peaceEnded;
-    if (holdsGate && hasGuard && hasGrain && !enemyAttackingGate) {
-      if (repelled || g.turn >= deadline - 1) {
-        meta.heldStreak = (meta.heldStreak ?? 0) + 1;
-      }
+    if (repelled && holdsGate && hasGuard && hasGrain && !enemyAttackingGate) {
+      meta.heldStreak = (meta.heldStreak ?? 0) + 1;
     } else {
       meta.heldStreak = 0;
     }
-    if ((repelled && (meta.heldStreak ?? 0) >= 2) || (g.turn >= deadline && (meta.heldStreak ?? 0) >= 2)) {
+    if ((meta.heldStreak ?? 0) >= 2) {
       g.victory = `挑战成功：稳守${g.world.regions[gate].name}并化解来犯主力`;
       g.outcome = 'victory';
       g.report.push(g.victory + '。');
@@ -260,11 +419,43 @@ export function advanceChallenge(g: Game): void {
       g.report.push(g.victory + '。');
       return;
     }
+  } else if (id === 'challenge_underdog') {
+    const own = g.world.regions.filter((r) => r.owner === g.player);
+    const rival = meta.rival ?? 1;
+    if (own.length >= 4 || (!atWar(g, g.player, rival) && own.length >= 3)) {
+      g.victory = `挑战成功：以小搏大，${own.length >= 4 ? `收复至 ${own.length} 城` : `与强敌定盟保境（持 ${own.length} 城）`}`;
+      g.outcome = 'victory';
+      g.report.push(g.victory + '。');
+      return;
+    }
+  } else if (id === 'challenge_coalition') {
+    const hegemon = meta.hegemon ?? 1;
+    const own = g.world.regions.filter((r) => r.owner === g.player);
+    const minInit = Math.max(1, meta.minInit ?? 1);
+    const hasCoal = g.treaties.some((t) => (t.a === g.player || t.b === g.player) && t.kind === 'coalition' && (t.against === undefined || t.against === hegemon));
+    const allies = g.treaties.filter((t) => (t.a === g.player || t.b === g.player) && t.kind === 'alliance').length;
+    if (seat(g, g.player) >= 0 && own.length >= minInit && (hasCoal || allies >= 2)) {
+      g.victory = `挑战成功：${hasCoal ? '合纵诸侯共抗霸主' : '连结强援稳守宗庙'}`;
+      g.outcome = 'victory';
+      g.report.push(g.victory + '。');
+      return;
+    }
+  } else if (id === 'challenge_empire') {
+    const own = g.world.regions.filter((r) => r.owner === g.player);
+    const avgMorale = own.length ? own.reduce((s, r) => s + g.provinces[r.id].morale, 0) / own.length : 0;
+    const noFamine = own.every((r) => g.provinces[r.id].food > 0);
+    if (g.turn >= (meta.holdTurn ?? 8) && own.length >= 10 && g.nations[g.player].gold >= 100 && noFamine && avgMorale >= 55) {
+      g.victory = `挑战成功：整顿帝国财赋、民心与边防，转危为安（实控 ${own.length} 城）`;
+      g.outcome = 'victory';
+      g.report.push(g.victory + '。');
+      return;
+    }
   } else if (id === 'challenge_prefecture') {
     const town = meta.town ?? 0,
       neighbor = meta.neighbor ?? 1;
     const season = (g.turn - 1) % 4;
     if (
+      g.world.regions[town]?.owner === g.player && g.world.regions[neighbor]?.owner === g.player &&
       (g.provinces[town]?.cityTier ?? 0) >= 4 &&
       season === 3 &&
       g.provinces[town].food >= 10 &&

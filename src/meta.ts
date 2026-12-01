@@ -22,10 +22,18 @@ export interface AchievementDef {
   badge: string;
 }
 
+export interface ChallengeBestRecord {
+  turns: number;
+  grade: string;
+  recordedAt: string;
+}
+
 export interface MetaStore {
   hall: HallEntry[];
   achievements: Record<string, string>;
   guideDismissed: boolean;
+  challengeBest?: Record<string, ChallengeBestRecord>;
+  completedSeasonRecords?: true;
 }
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>;
@@ -45,6 +53,10 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
   { id: 'story_clear', title: '史卷终章', desc: '通关任意一部历史/平行故事剧本', badge: '史' },
   { id: 'pop_boom', title: '人丁兴旺', desc: '本国实控总人口突破 10,000 人', badge: '民' },
   { id: 'tech_master', title: '格物致知', desc: '农桑/水利/军备/工商业任两线科技达到 5 级', badge: '学' },
+  { id: 'peaceful_rise', title: '和气致祥', desc: '未曾主动宣战而赢取一局自由推演胜利', badge: '和' },
+  { id: 'famine_broker', title: '救荒奇货', desc: '在灾荒高价期或断粮警报中经商路交割粮食', badge: '谷' },
+  { id: 'siege_breaker', title: '解围名将', desc: '阵前击破围城/牵制敌军，扭转战局', badge: '解' },
+  { id: 'challenge_master', title: '十二季百战通', desc: '通关至少 4 项十二季战役挑战并留名战绩', badge: '挑' },
 ];
 
 export const CODEX_SECTIONS: readonly { title: string; items: readonly [string, string][] }[] = [
@@ -53,7 +65,7 @@ export const CODEX_SECTIONS: readonly { title: string; items: readonly [string, 
     items: [
       ['递进路线', '村落 → 村镇 → 县城 → 重镇 → 府城 → 都会 → 名城，须逐级营造不可跨阶。'],
       ['解锁门槛', '村镇解锁农庄 1 级；县城解锁兵营 1 级与官作姿态；重镇解锁行人馆 1 级；府城自动统筹大区余粮；都会可请迁都；名城获授四大永久城印之一。'],
-      ['四大城印', '「常平粮仓」增产贮粮、「万商市舶」商税物资翻倍、「边关柱石」固防减伤、「格物文宗」加速全国学研。'],
+      ['四大城印', '「粮济四方」驿站邻拨上限 +4、「百货通衢」实交商约季增 2 金、「边关柱石」固守额外 +5 城防、「文教之乡」助育才学席进度 +1。'],
     ],
   },
   {
@@ -91,19 +103,31 @@ function defaultStore(): Store | null {
 }
 
 export function readMeta(store = defaultStore()): MetaStore {
-  const empty: MetaStore = { hall: [], achievements: {}, guideDismissed: false };
+  const empty: MetaStore = { hall: [], achievements: {}, guideDismissed: false, completedSeasonRecords: true };
   if (!store) return empty;
   try {
     const raw = store.getItem(metaKey);
     if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<MetaStore>;
+    const best = parsed.challengeBest ?? {};
+    if (!parsed.completedSeasonRecords) {
+      // Earlier records used the turn counter after it advanced to the next season.
+      for (const record of Object.values(best)) {
+        if (record && Number.isSafeInteger(record.turns)) record.turns = Math.max(1, record.turns - 1);
+      }
+    }
     return {
+      completedSeasonRecords: true,
       hall: Array.isArray(parsed.hall) ? parsed.hall.slice(0, 30) : [],
       achievements:
         parsed.achievements && typeof parsed.achievements === 'object' && !Array.isArray(parsed.achievements)
           ? parsed.achievements
           : {},
       guideDismissed: Boolean(parsed.guideDismissed),
+      challengeBest:
+        parsed.challengeBest && typeof parsed.challengeBest === 'object' && !Array.isArray(parsed.challengeBest)
+          ? parsed.challengeBest
+          : {},
     };
   } catch {
     return empty;
@@ -149,12 +173,16 @@ export function evaluateAchievements(g: Game, store = defaultStore()): Achieveme
     ['grand_city', hasGrand],
     ['bloodless', treaties.some((t) => t.kind === 'vassal' && t.lord === p) || treaties.filter((t) => t.kind === 'alliance').length >= 3],
     ['reformer', Boolean(pn.edicts?.length && pn.policies && Object.keys(pn.policies).length > 0)],
-    ['coalition', treaties.some((t) => t.kind === 'coalition') || Boolean(g.operations?.some((o) => o.actor === p))],
+    ['coalition', treaties.some((t) => t.kind === 'coalition') || Boolean(g.chronicleLog?.some((c) => c.title.includes('策反') || c.title.includes('离间')))],
     ['hard_win', hasWon && !g.story && !g.challengeId && (diff === 'hard' || diff === 'expert')],
     ['grand_map', g.world.regions.length >= 320 && g.turn >= 20],
     ['story_clear', Boolean(g.story && hasWon)],
     ['pop_boom', pop >= 10000],
     ['tech_master', pn.tech.filter((lv) => lv >= 5).length >= 2],
+    ['peaceful_rise', hasWon && !g.story && !g.challengeId && (g.feats?.declaredWars ?? 0) === 0],
+    ['famine_broker', (g.feats?.famineBroker ?? 0) >= 1],
+    ['siege_breaker', (g.feats?.siegeBreaker ?? 0) >= 1],
+    ['challenge_master', Object.keys(meta.challengeBest ?? {}).length >= 4],
   ];
 
   const now = new Date().toISOString();
@@ -166,6 +194,18 @@ export function evaluateAchievements(g: Game, store = defaultStore()): Achieveme
   }
   if (unlockIds.length) writeMeta(meta, store);
   return ACHIEVEMENTS.filter((a) => unlockIds.includes(a.id));
+}
+
+export function recordChallengeBest(g: Game, grade: string, store = defaultStore()) {
+  if (!g.challengeId || g.modified || !isPlayerVictory(g)) return;
+  const meta = readMeta(store);
+  const best = (meta.challengeBest ??= {});
+  const cur = best[g.challengeId];
+  const turns = Math.max(1, g.turn - 1);
+  if (!cur || turns < cur.turns) {
+    best[g.challengeId] = { turns, grade, recordedAt: new Date().toISOString() };
+    writeMeta(meta, store);
+  }
 }
 
 export function recordVictoryHall(g: Game, ending: string, store = defaultStore()) {

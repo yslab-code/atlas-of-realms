@@ -10,7 +10,9 @@ const server = http.createServer(async (req, res) => {
     const path = resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
     if (!path.startsWith(root + sep)) throw Error();
     const bytes = await readFile(path);
-    res.writeHead(200, { 'Content-Type': (types[extname(path)] || 'application/octet-stream') + '; charset=utf-8', 'Cache-Control': 'no-cache' });
+    const mime = types[extname(path)] || 'application/octet-stream';
+    const isText = mime.startsWith('text/') || mime === 'application/javascript' || mime === 'application/json' || mime === 'image/svg+xml';
+    res.writeHead(200, { 'Content-Type': isText ? mime + '; charset=utf-8' : mime, 'Cache-Control': 'no-cache' });
     res.end(bytes);
   } catch {
     res.writeHead(404).end();

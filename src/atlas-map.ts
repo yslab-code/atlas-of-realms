@@ -8,12 +8,14 @@ import {
   seat,
   supplyRoute,
   type Game,
+  type LegionKind,
 } from './rules.js';
 import { activeStoryLandmarks } from './stories.js';
 import { atlas } from './geography.js';
 import type { World, Region, Point } from './world.js';
 import { AtlasPrint, terrainWash } from './cartography.js';
-import { analyzeThreatLinks, findReliefSource } from './supply-view.js';
+import { analyzeThreatLinks, findReliefSource, type ThreatLink } from './supply-view.js';
+import { getMotionMode } from './prefs.js';
 
 export type MapLayer =
   | 'political'
@@ -33,9 +35,12 @@ export interface DraftOverlay {
 }
 
 export interface MapCue {
-  kind: 'battle' | 'capture' | 'disaster' | 'upgrade' | 'diplomacy';
+  kind: 'battle' | 'capture' | 'disaster' | 'upgrade' | 'diplomacy' | 'march' | 'siege' | 'tech' | 'ambition';
   region: number;
   from?: number;
+  route?: number[];
+  actorColor?: string;
+  major?: boolean;
   label: string;
 }
 
@@ -211,6 +216,9 @@ export class AtlasMap {
     troops: number;
     dispatchable: number;
     pending: number;
+    kind?: LegionKind;
+    lowMorale?: boolean;
+    activeOp?: 'siege' | 'harass';
   }[] = [];
   private marches: { ids: number[]; own: boolean; pending: boolean }[] = [];
   private hungry: number[] = [];
@@ -218,16 +226,53 @@ export class AtlasMap {
   private edges: Edge[] = [];
   private cues: (MapCue & { started: number; duration: number })[] = [];
   private pulseTimer = 0;
+  private ambientTimer = 0;
+  private ambientUntil = 0;
+  private plateStateSig = '';
+  private cachedThreats: ThreatLink[] = [];
+  private cachedThreatenedTrades = new Set<number>();
+  private cachedDisconnected = new Set<number>();
+  private cachedRelief: { open: boolean; route: number[]; blocks: number[] } | null = null;
+  private tween: {
+    startCx: number;
+    startCy: number;
+    startScale: number;
+    targetCx: number;
+    targetCy: number;
+    targetScale: number;
+    started: number;
+    duration: number;
+  } | null = null;
 
   triggerCues(list: MapCue[]) {
     if (!list.length) return;
+    const mode = getMotionMode();
+    if (mode === 'off') {
+      this.cues = [];
+      this.invalidate();
+      return;
+    }
+    const filtered = mode === 'major' ? list.filter((c) => c.major !== false) : list;
+    if (!filtered.length) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    this.cues = list.slice(0, 12).map((c, i) => ({
+    const duration = mode === 'fast' ? 1200 : 2000;
+    const stagger = mode === 'fast' ? 40 : 65;
+    this.cues = filtered.slice(0, 14).map((c, i) => ({
       ...c,
-      started: now + i * 90,
-      duration: 2400,
+      started: now + i * stagger,
+      duration,
     }));
     this.invalidate();
+  }
+
+  skipCues() {
+    if (!this.cues.length) return;
+    this.cues = [];
+    this.invalidate();
+  }
+
+  hasActiveCues() {
+    return this.cues.length > 0;
   }
 
   constructor(
@@ -255,6 +300,7 @@ export class AtlasMap {
       const x = e.clientX,
         y = e.clientY;
       if (other) {
+        this.tween = null;
         this.multiTouch = true;
         this.drag = true;
         const d = Math.hypot(old.x - other.x, old.y - other.y);
@@ -267,6 +313,7 @@ export class AtlasMap {
           );
         }
       } else if (this.drag || Math.hypot(x - this.begin[0], y - this.begin[1]) > 6) {
+        this.tween = null;
         this.drag = true;
         this.pan(x - old.x, y - old.y);
       }
@@ -288,16 +335,82 @@ export class AtlasMap {
       'wheel',
       (e) => {
         e.preventDefault();
+        this.tween = null;
         this.zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX, e.clientY);
       },
       { passive: false },
     );
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          if (this.anim) cancelAnimationFrame(this.anim);
+          this.anim = 0;
+          clearTimeout(this.pulseTimer);
+          this.pulseTimer = 0;
+          this.cues = [];
+        }
+        this.syncAmbientTimer();
+        this.invalidate();
+      });
+      document.addEventListener('atlas-motion-change', () => {
+        const mode = getMotionMode();
+        if (mode === 'off') {
+          this.cues = [];
+          clearTimeout(this.pulseTimer);
+          this.pulseTimer = 0;
+          if (this.tween) {
+            this.cx = this.tween.targetCx;
+            this.cy = this.tween.targetCy;
+            this.scale = this.tween.targetScale;
+            this.tween = null;
+          }
+        } else if (mode === 'major') {
+          this.cues = this.cues.filter(cue => cue.major !== false);
+        }
+        this.syncAmbientTimer();
+        this.invalidate();
+      });
+    }
+  }
+
+  private syncAmbientTimer() {
+    // Show a short burst after a decision or camera change, then leave the atlas still.
+    this.ambientUntil = Date.now() + 3200;
+    const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+    const want = Boolean(this.live && this.w && getMotionMode() === 'full' && this.scale >= 1.15 && visible);
+    if (!want) {
+      if (this.ambientTimer) {
+        clearInterval(this.ambientTimer);
+        this.ambientTimer = 0;
+      }
+      return;
+    }
+    if (!this.ambientTimer && typeof window !== 'undefined') {
+      this.ambientTimer = window.setInterval(() => {
+        if (!this.live || !this.w || getMotionMode() !== 'full' || this.scale < 1.15 || document.visibilityState === 'hidden') {
+          this.syncAmbientTimer();
+          return;
+        }
+        if (Date.now() >= this.ambientUntil) {
+          clearInterval(this.ambientTimer);
+          this.ambientTimer = 0;
+          return;
+        }
+        this.invalidate();
+      }, 140);
+    }
   }
 
   setWorld(w: World, inset = 0) {
+    this.tween = null;
+    this.cues = [];
     if (this.pulseTimer) {
       clearTimeout(this.pulseTimer);
       this.pulseTimer = 0;
+    }
+    if (this.ambientTimer) {
+      clearInterval(this.ambientTimer);
+      this.ambientTimer = 0;
     }
     this.w = w;
     this.live = null;
@@ -418,22 +531,72 @@ export class AtlasMap {
     }
   }
 
+  private computePlateSig(g: Game | null): string {
+    if (!g) return 'none';
+    const owners = g.world.regions.map((r) => r.owner).join(',');
+    const dip =
+      this.layer === 'diplomacy'
+        ? g.treaties.map((t) => `${t.a}-${t.b}-${t.kind}`).join(';') +
+          '|' +
+          (g.wars ?? []).map((w) => `${w.a}-${w.b}`).join(';')
+        : '';
+    const econ =
+      this.layer === 'economy' || this.layer === 'stability' || this.layer === 'supply'
+        ? g.provinces
+            .map((p) => `${p.disaster?.kind ?? ''}:${p.morale}:${p.buildings.warehouse}:${p.buildings.market}:${p.buildings.farm}`)
+            .join(',')
+        : '';
+    return `${g.turn}|${this.layer}|${owners}|${dip}|${econ}`;
+  }
+
+  private refreshReliefCache() {
+    const g = this.live;
+    if (g && this.selected >= 0 && this.w?.regions[this.selected]?.owner === g.player) {
+      const selP = g.provinces[this.selected];
+      if (selP && (selP.food < 12 || provinceFood(g, this.selected).balance < 0 || selP.disaster)) {
+        this.cachedRelief = findReliefSource(g, this.selected, g.player);
+        return;
+      }
+    }
+    this.cachedRelief = null;
+  }
+
   setGame(g: Game) {
     this.live = g;
     this.forces = [];
     this.marches = [];
-    this.sheetWindow = null;
     g.nations.forEach((n, owner) => {
       const provincial = new Map<
         number,
-        { troops: number; dispatchable: number; pending: number }
+        {
+          troops: number;
+          dispatchable: number;
+          pending: number;
+          leadTroops: number;
+          kind?: LegionKind;
+          lowMorale: boolean;
+          activeOp?: 'siege' | 'harass';
+        }
       >();
       for (const a of n.armies) {
         if (a.troops <= 0) continue;
-        const cur = provincial.get(a.region) ?? { troops: 0, dispatchable: 0, pending: 0 };
+        const cur = provincial.get(a.region) ?? {
+          troops: 0,
+          dispatchable: 0,
+          pending: 0,
+          leadTroops: -1,
+          lowMorale: false,
+        };
         cur.troops += a.troops;
         if (a.target === null) cur.dispatchable += a.troops;
         else if (!(a.movedSteps && a.movedSteps > 0)) cur.pending += a.troops;
+        if (a.troops > cur.leadTroops) {
+          cur.leadTroops = a.troops;
+          cur.kind = a.kind ?? 'infantry';
+        }
+        if ((a.morale ?? 80) < 50) cur.lowMorale = true;
+        if (a.sieging !== undefined) cur.activeOp = 'siege';
+        else if (a.harassing !== undefined && !cur.activeOp) cur.activeOp = 'harass';
         provincial.set(a.region, cur);
 
         if (a.target !== null && (owner === g.player || (a.movedSteps ?? 0) > 0)) {
@@ -454,6 +617,9 @@ export class AtlasMap {
           troops: info.troops,
           dispatchable: info.dispatchable,
           pending: info.pending,
+          kind: info.kind,
+          lowMorale: info.lowMorale,
+          activeOp: info.activeOp,
         });
       }
     });
@@ -463,7 +629,27 @@ export class AtlasMap {
     this.hungry = g.world.regions
       .filter((r) => provinceFood(g, r.id, funded[r.owner]).balance < 0)
       .map((r) => r.id);
+    this.cachedThreats = analyzeThreatLinks(g, g.player);
+    this.cachedThreatenedTrades = new Set<number>();
+    for (const tl of this.cachedThreats) {
+      for (const idx of tl.atRiskTradeIndices) this.cachedThreatenedTrades.add(idx);
+    }
+    this.cachedDisconnected = new Set<number>();
+    const cap = seat(g, g.player);
+    for (const r of g.world.regions) {
+      if (r.owner !== g.player) continue;
+      if (cap < 0 || supplyRoute(g, g.player, cap, r.id).length === 0) {
+        this.cachedDisconnected.add(r.id);
+      }
+    }
+    this.refreshReliefCache();
     this.updateBorders();
+    const nextSig = this.computePlateSig(g);
+    if (nextSig !== this.plateStateSig) {
+      this.plateStateSig = nextSig;
+      this.sheetWindow = null;
+    }
+    this.syncAmbientTimer();
     this.invalidate();
   }
 
@@ -488,7 +674,9 @@ export class AtlasMap {
   }
 
   highlight(id: number) {
+    if (this.selected !== id) this.syncAmbientTimer();
     this.selected = id;
+    this.refreshReliefCache();
     if (this.layer === 'diplomacy') this.sheetWindow = null;
     this.invalidate();
   }
@@ -498,19 +686,39 @@ export class AtlasMap {
     this.invalidate();
   }
 
+  private startCameraTween(targetCx: number, targetCy: number, targetScale: number) {
+    const mode = getMotionMode();
+    if (mode === 'off') {
+      this.tween = null;
+      this.cx = targetCx;
+      this.cy = targetCy;
+      this.scale = targetScale;
+      this.syncAmbientTimer();
+      this.invalidate();
+      return;
+    }
+    this.tween = {
+      startCx: this.cx,
+      startCy: this.cy,
+      startScale: this.scale,
+      targetCx,
+      targetCy,
+      targetScale,
+      started: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      duration: mode === 'fast' ? 150 : 260,
+    };
+    this.invalidate();
+  }
+
   focus(id: number) {
     const r = this.w?.regions[id];
     if (!r) return;
-    this.cx = r.x;
-    this.cy = r.y;
-    this.scale = Math.max(2, this.scale);
     this.highlight(id);
+    this.startCameraTween(r.x, r.y, Math.max(2, this.scale));
   }
 
   reset() {
-    this.cx = this.cy = 0.5;
-    this.scale = 1;
-    this.invalidate();
+    this.startCameraTween(0.5, 0.5, 1);
   }
 
   private dimensions() {
@@ -545,11 +753,12 @@ export class AtlasMap {
     this.scale = Math.max(0.65, Math.min(12, this.scale * factor));
     const b = this.dimensions();
     this.pan(x - (b.ox + px * this.width), y - (b.oy + py * this.height));
+    this.syncAmbientTimer();
     this.invalidate();
   }
 
   /** Find dense city candidates near a tap point when zoomed out so ambiguous taps can disambiguate cleanly. */
-  findNearbyRegions(clientX: number, clientY: number, radiusPx = 22): number[] {
+  findNearbyRegions(clientX: number, clientY: number, radiusPx = 15): number[] {
     if (!this.w) return [];
     const { ox, oy } = this.dimensions();
     const rect = this.el.getBoundingClientRect();
@@ -563,7 +772,7 @@ export class AtlasMap {
     const hit = this.paths.findIndex((p) => c.isPointInPath(p, nx, ny));
     c.restore();
     if (hit < 0) return [];
-    if (this.scale >= 2.2) return [hit];
+    if (this.scale >= 1.8) return [hit];
     const near: { id: number; d: number }[] = [];
     for (const r of this.w.regions) {
       const rx = ox + r.x * this.width,
@@ -594,6 +803,7 @@ export class AtlasMap {
   }
 
   invalidate() {
+    if (document.hidden) return;
     if (!this.anim)
       this.anim = requestAnimationFrame(() => {
         this.anim = 0;
@@ -763,13 +973,31 @@ export class AtlasMap {
         for (const r of world.regions) {
           const p = this.live.provinces[r.id];
           const isFlood = p.disaster?.kind === '洪水' || p.disaster?.kind === '风暴';
-          const isDisconnected = r.owner === this.live.player && (cap < 0 || supplyRoute(this.live, this.live.player, cap, r.id).length === 0);
+          const isDisconnected = r.owner === this.live.player && this.cachedDisconnected.has(r.id);
           if (!isFlood && !isDisconnected && !this.hungry.includes(r.id)) continue;
           c.strokeStyle = isFlood ? 'rgba(130, 36, 28, 0.8)' : 'rgba(132, 74, 30, 0.72)';
           c.lineWidth = 1.2 / this.width;
           c.setLineDash([2.5 / this.width, 2.5 / this.width]);
           c.stroke(this.paths[r.id]);
           c.setLineDash([]);
+        }
+      } else if (this.live && (this.layer === 'economy' || this.layer === 'stability')) {
+        // Non-hue accessibility marks for colorblind players
+        for (const r of world.regions) {
+          if (r.owner !== this.live.player) continue;
+          const p = this.live.provinces[r.id];
+          const troubled =
+            this.layer === 'stability'
+              ? Boolean(p.disaster || p.morale < 50)
+              : provinceFood(this.live, r.id).harvest + Object.values(p.buildings).reduce((s, v) => s + (v ?? 0), 0) * 8 >= 52;
+          if (!troubled) continue;
+          c.save();
+          c.strokeStyle = this.layer === 'stability' ? 'rgba(116, 38, 28, 0.45)' : 'rgba(34, 78, 52, 0.38)';
+          c.lineWidth = (this.layer === 'stability' ? 1.5 : 1.1) / this.width;
+          c.setLineDash(this.layer === 'stability' ? [2 / this.width, 2 / this.width] : [1 / this.width, 2.2 / this.width]);
+          c.stroke(this.paths[r.id]);
+          c.setLineDash([]);
+          c.restore();
         }
       }
     }
@@ -877,6 +1105,18 @@ export class AtlasMap {
   private draw() {
     const world = this.w;
     if (!world) return;
+    if (this.tween) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const t = Math.max(0, Math.min(1, (now - this.tween.started) / this.tween.duration));
+      const ease = 1 - Math.pow(1 - t, 3);
+      this.cx = this.tween.startCx + (this.tween.targetCx - this.tween.startCx) * ease;
+      this.cy = this.tween.startCy + (this.tween.targetCy - this.tween.startCy) * ease;
+      this.scale = this.tween.startScale + (this.tween.targetScale - this.tween.startScale) * ease;
+      if (t >= 1) {
+        this.tween = null;
+        this.syncAmbientTimer();
+      } else this.invalidate();
+    }
     const c = this.ctx,
       { w, h, ox, oy } = this.dimensions(),
       dpr = Math.min(devicePixelRatio || 1, 2);
@@ -914,11 +1154,8 @@ export class AtlasMap {
     c.translate(ox, oy);
     c.scale(this.width, this.height);
     const g = this.live;
-    const threats = g ? analyzeThreatLinks(g, g.player) : [];
-    const threatenedTrades = new Set<number>();
-    for (const tl of threats) {
-      for (const idx of tl.atRiskTradeIndices) threatenedTrades.add(idx);
-    }
+    const threats = this.cachedThreats;
+    const threatenedTrades = this.cachedThreatenedTrades;
     if (g) {
       g.trades.forEach((t, idx) => {
         if (t.buyer !== g.player && t.seller !== g.player) return;
@@ -1003,9 +1240,8 @@ export class AtlasMap {
     }
 
     if (g && this.selected >= 0 && world.regions[this.selected]?.owner === g.player) {
-      const selP = g.provinces[this.selected];
-      if (selP && (selP.food < 12 || provinceFood(g, this.selected).balance < 0 || selP.disaster)) {
-        const relief = findReliefSource(g, this.selected, g.player);
+      const relief = this.cachedRelief;
+      if (relief) {
         if (relief.open && relief.route.length >= 2) {
           const pts = relief.route.map((id) => world.regions[id]).filter(Boolean);
           this.drawArrow(c, pts, '#276e49', [5, 3], 2.3);
@@ -1023,9 +1259,12 @@ export class AtlasMap {
 
     if (g?.story?.id === 'tutorial' && !g.story.ended && g.story.landmarks.length >= 3) {
       const [city, gate, source] = g.story.landmarks;
-      const routeBlocked = supplyRoute(g, g.player, city, source).length === 0;
-      const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      const phase = ((Date.now() % 1600) / 1600);
+      const routeBlocked = this.cachedDisconnected.has(source);
+      const reduceMotion =
+        getMotionMode() === 'off' ||
+        (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+      const pulse = !reduceMotion && Date.now() < this.ambientUntil;
+      const phase = pulse ? (Date.now() % 1600) / 1600 : 0;
       if (routeBlocked) {
         const pts = [source, gate, city].map((id) => world.regions[id]).filter(Boolean);
         if (pts.length >= 2) {
@@ -1047,7 +1286,7 @@ export class AtlasMap {
         c.stroke();
         c.restore();
       }
-      if (!reduceMotion && !this.pulseTimer) {
+      if (pulse && !this.pulseTimer) {
         this.pulseTimer = window.setTimeout(() => {
           this.pulseTimer = 0;
           this.invalidate();
@@ -1078,6 +1317,16 @@ export class AtlasMap {
     c.fillStyle = this.print.paper;
     c.fillRect(-160, -112, w + 320, h + 224);
     c.restore();
+    if (g) {
+      const seasonTints = [
+        'rgba(108, 166, 122, 0.05)',
+        'rgba(214, 174, 88, 0.05)',
+        'rgba(198, 132, 68, 0.06)',
+        'rgba(116, 146, 174, 0.08)',
+      ];
+      c.fillStyle = seasonTints[(g.turn - 1) % 4];
+      c.fillRect(0, 0, w, h);
+    }
 
     const sx = (r: Region) => ox + r.x * this.width,
       sy = (r: Region) => oy + r.y * this.height;
@@ -1154,6 +1403,8 @@ export class AtlasMap {
         const tx = sx(r) - 11,
           ty = sy(r) - 10;
         if (tx < -10 || tx > w + 10 || ty < 0 || ty > h) continue;
+        if (overlaps(tx, ty, 12, 12)) continue;
+        boxes.push({ x: tx, y: ty, w: 12, h: 12 });
         c.fillStyle = '#9e2b1f';
         c.strokeStyle = '#fff3d6';
         c.lineWidth = 1;
@@ -1322,7 +1573,8 @@ export class AtlasMap {
         if (this.scale < 1.6 && r.owner !== g.player) continue;
         const xx = sx(r) - 9,
           yy = sy(r) + 5;
-        if (!visible(xx, yy)) continue;
+        if (!visible(xx, yy) || overlaps(xx, yy, 8, 10)) continue;
+        boxes.push({ x: xx, y: yy, w: 8, h: 10 });
         c.fillStyle = '#963e31';
         c.fillRect(xx - 3.5, yy - 4, 7, 9);
         c.fillStyle = '#fff2d4';
@@ -1331,11 +1583,13 @@ export class AtlasMap {
       }
       for (const m of g.mandates ?? []) {
         if (m.status !== 'active') continue;
+        if ((m.nation ?? g.player) !== g.player) continue;
         const r = world.regions[m.regionId];
         if (!r || r.owner !== g.player) continue;
         const mx = sx(r) + 11,
           my = sy(r) + 8;
-        if (!visible(mx, my)) continue;
+        if (!visible(mx, my) || overlaps(mx, my, 12, 12)) continue;
+        boxes.push({ x: mx, y: my, w: 12, h: 12 });
         const glyph =
           m.kind === 'relief_commission'
             ? '赈'
@@ -1366,7 +1620,8 @@ export class AtlasMap {
           const badge = atWar(g, refOwner, co.id) ? { t: '战', bg: '#8f2d22' } : hasPact(g, refOwner, co.id, ['alliance']) ? { t: '盟', bg: '#28597a' } : null;
           if (!badge) continue;
           const bx = sx(cr) + 12, by = sy(cr) - 10;
-          if (!visible(bx, by)) continue;
+          if (!visible(bx, by) || overlaps(bx, by, 12, 12)) continue;
+          boxes.push({ x: bx, y: by, w: 12, h: 12 });
           c.fillStyle = badge.bg;
           c.fillRect(bx - 6, by - 6, 12, 12);
           c.strokeStyle = '#f6edd5';
@@ -1378,12 +1633,11 @@ export class AtlasMap {
           c.fillText(badge.t, bx, by + 2.8);
         }
       } else if (this.layer === 'supply') {
-        const cap = seat(g, g.player);
         for (const r of world.regions) {
-          if (r.owner !== g.player) continue;
-          if (cap >= 0 && supplyRoute(g, g.player, cap, r.id).length > 0) continue;
+          if (r.owner !== g.player || !this.cachedDisconnected.has(r.id)) continue;
           const bx = sx(r) + 11, by = sy(r) - 10;
-          if (!visible(bx, by)) continue;
+          if (!visible(bx, by) || overlaps(bx, by, 12, 12)) continue;
+          boxes.push({ x: bx, y: by, w: 12, h: 12 });
           c.fillStyle = '#8f4a1d';
           c.fillRect(bx - 6, by - 6, 12, 12);
           c.strokeStyle = '#f6edd5';
@@ -1415,7 +1669,11 @@ export class AtlasMap {
           const fx = xx + 11 + offset * 28,
             fy = yy - 8;
           const showNumber = isFocus || this.scale >= 1.35 || world.regions.length <= 48;
-          const labelTxt = own && force.pending > 0 ? `可派${force.dispatchable}` : String(force.troops);
+          const kindChar: Record<LegionKind, string> = { infantry: '步', cavalry: '骑', archer: '弓', navy: '水' };
+          const kPrefix = force.kind && (force.kind !== 'infantry' || this.scale >= 1.45) ? kindChar[force.kind] : '';
+          const opSuffix = force.activeOp === 'siege' ? '围' : force.activeOp === 'harass' ? '截' : '';
+          const baseTxt = own && force.pending > 0 ? `可派${force.dispatchable}` : String(force.troops);
+          const labelTxt = `${kPrefix}${baseTxt}${opSuffix}`;
           c.font = '600 10px "Source Sans 3", sans-serif';
           const pillW = showNumber ? Math.max(24, c.measureText(labelTxt).width + 14) : 13;
           const pillH = 14;
@@ -1425,7 +1683,7 @@ export class AtlasMap {
           }
           boxes.push({ x: fx + pillW * 0.4, y: fy, w: pillW, h: pillH });
           // Draw flag + compact pill
-          c.strokeStyle = '#514939';
+          c.strokeStyle = force.lowMorale ? '#d96b38' : '#514939';
           c.lineWidth = 1;
           c.fillStyle = own ? '#26534a' : paint(force.owner);
           if (showNumber) {
@@ -1461,6 +1719,91 @@ export class AtlasMap {
       }
     }
 
+    if (g && getMotionMode() === 'full' && this.scale >= 1.15) {
+      const tAmb = ((typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.00024) % 1000;
+      c.save();
+      // Animated trade caravans along active unblocked routes
+      let drawnTrades = 0;
+      for (const tr of g.trades) {
+        if (tr.remaining <= 0 || tr.blocked !== null || tr.route.length < 2) continue;
+        if (drawnTrades++ >= 24) break;
+        const pos = (tAmb * 1.3 + drawnTrades * 0.37) % 1;
+        const segFloat = pos * (tr.route.length - 1);
+        const segIdx = Math.min(tr.route.length - 2, Math.floor(segFloat));
+        const frac = segFloat - segIdx;
+        const ra = world.regions[tr.route[segIdx]];
+        const rb = world.regions[tr.route[segIdx + 1]];
+        if (!ra || !rb) continue;
+        const cxCar = ox + (ra.x + (rb.x - ra.x) * frac) * this.width;
+        const cyCar = oy + (ra.y + (rb.y - ra.y) * frac) * this.height;
+        if (cxCar < -12 || cxCar > w + 12 || cyCar < -12 || cyCar > h + 12) continue;
+        c.fillStyle = tr.resource === 'grain' ? '#d49a2a' : '#4a7a64';
+        c.strokeStyle = '#fff5db';
+        c.lineWidth = 1;
+        c.beginPath();
+        c.arc(cxCar, cyCar, 2.7, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+      }
+      // Animated sea-lane sails
+      let drawnSails = 0;
+      for (const [sa, sb] of world.seaLanes ?? []) {
+        if (drawnSails++ >= 24) break;
+        const ra = world.regions[sa];
+        const rb = world.regions[sb];
+        if (!ra || !rb) continue;
+        const pos = (tAmb * 0.85 + drawnSails * 0.29) % 1;
+        const sx = ox + (ra.x + (rb.x - ra.x) * pos) * this.width;
+        const sy = oy + (ra.y + (rb.y - ra.y) * pos) * this.height;
+        if (sx < -12 || sx > w + 12 || sy < -12 || sy > h + 12) continue;
+        c.fillStyle = '#fbf4df';
+        c.strokeStyle = '#385766';
+        c.lineWidth = 0.9;
+        c.beginPath();
+        c.moveTo(sx, sy - 5);
+        c.lineTo(sx + 4, sy + 1);
+        c.lineTo(sx - 2, sy + 1);
+        c.closePath();
+        c.fill();
+        c.stroke();
+      }
+      // City hearth smoke, coastal ripples, and active disaster shimmer when zoomed in
+      if (this.scale >= 1.85) {
+        for (const r of world.regions) {
+          const xx = ox + r.x * this.width;
+          const yy = oy + r.y * this.height;
+          if (xx < -20 || xx > w + 20 || yy < -20 || yy > h + 20) continue;
+          const prov = g.provinces[r.id];
+          if ((prov?.cityTier ?? 0) >= 3) {
+            for (let sIdx = 0; sIdx < 2; sIdx++) {
+              const rise = (tAmb * 2.2 + (r.id * 0.19 + sIdx * 0.5)) % 1;
+              c.fillStyle = `rgba(92, 84, 70, ${(1 - rise) * 0.34})`;
+              c.beginPath();
+              c.arc(xx - 4 + Math.sin(rise * 5 + r.id) * 2.5, yy - 11 - rise * 12, 1.8 + rise * 1.4, 0, Math.PI * 2);
+              c.fill();
+            }
+          }
+          if (r.port) {
+            const rip = (tAmb * 1.7 + r.id * 0.31) % 1;
+            c.strokeStyle = `rgba(54, 114, 128, ${(1 - rip) * 0.45})`;
+            c.lineWidth = 1;
+            c.beginPath();
+            c.arc(xx + 7, yy + 7, 3 + rip * 7, 0.2, Math.PI * 1.35);
+            c.stroke();
+          }
+          if (prov?.disaster) {
+            const wave = (tAmb * 3.1 + r.id * 0.23) % 1;
+            c.strokeStyle = prov.disaster.kind === '洪水' ? `rgba(42, 118, 138, ${0.55 - wave * 0.4})` : `rgba(148, 86, 46, ${0.55 - wave * 0.4})`;
+            c.lineWidth = 1.2;
+            c.beginPath();
+            c.arc(xx, yy, 7 + wave * 10, 0, Math.PI * 2);
+            c.stroke();
+          }
+        }
+      }
+      c.restore();
+    }
+
     if (this.cues.length) {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const alive: typeof this.cues = [];
@@ -1481,36 +1824,78 @@ export class AtlasMap {
           disaster: { stroke: '#4d7785', bg: '#284a54', text: '#eef8fa' },
           upgrade: { stroke: '#b98b2c', bg: '#6e5214', text: '#fff7dc' },
           diplomacy: { stroke: '#3a6f59', bg: '#1e4636', text: '#eff8f2' },
+          march: { stroke: '#29576b', bg: '#193d4d', text: '#f0f7fa' },
+          siege: { stroke: '#914228', bg: '#662b17', text: '#fff4eb' },
+          tech: { stroke: '#476b85', bg: '#264459', text: '#eef6fc' },
+          ambition: { stroke: '#b98b2c', bg: '#6e5214', text: '#fff7dc' },
         };
-        const pal = palette[cue.kind];
+        const pal = palette[cue.kind] ?? palette.diplomacy;
         c.save();
         c.globalAlpha = Math.max(0, Math.min(1, alpha));
-        if (cue.from !== undefined && world.regions[cue.from]) {
-          const src = world.regions[cue.from];
-          const fx = sx(src),
-            fy = sy(src);
-          const mx = (fx + tx) / 2,
-            my = (fy + ty) / 2 - Math.min(36, Math.hypot(tx - fx, ty - fy) * 0.25);
-          c.strokeStyle = pal.stroke;
-          c.lineWidth = 2.2;
-          c.setLineDash([6, 4]);
-          c.lineDashOffset = -elapsed * 0.04;
-          c.beginPath();
-          c.moveTo(fx, fy);
-          c.quadraticCurveTo(mx, my, tx, ty);
-          c.stroke();
-          c.setLineDash([]);
+        const routeIds = cue.route && cue.route.length >= 2 ? cue.route : cue.from !== undefined ? [cue.from, cue.region] : null;
+        if (routeIds) {
+          const pts = routeIds.map((id) => world.regions[id]).filter(Boolean);
+          if (pts.length >= 2) {
+            const fx = sx(pts[0]),
+              fy = sy(pts[0]);
+            const mx = (fx + tx) / 2,
+              my = (fy + ty) / 2 - Math.min(34, Math.hypot(tx - fx, ty - fy) * 0.22);
+            c.strokeStyle = pal.stroke;
+            c.lineWidth = 2.2;
+            c.setLineDash([6, 4]);
+            c.lineDashOffset = -elapsed * 0.05;
+            c.beginPath();
+            c.moveTo(fx, fy);
+            c.quadraticCurveTo(mx, my, tx, ty);
+            c.stroke();
+            c.setLineDash([]);
+            // Animated marching army pennant along the curve during the first 42% of cue time
+            const marchU = Math.min(1, t / 0.42);
+            const inv = 1 - marchU;
+            const px = inv * inv * fx + 2 * inv * marchU * mx + marchU * marchU * tx;
+            const py = inv * inv * fy + 2 * inv * marchU * my + marchU * marchU * ty;
+            if (marchU < 1 || cue.kind === 'march') {
+              c.fillStyle = cue.actorColor ?? pal.bg;
+              c.strokeStyle = '#fff5dc';
+              c.lineWidth = 1.3;
+              c.beginPath();
+              c.arc(px, py, 5.5, 0, Math.PI * 2);
+              c.fill();
+              c.stroke();
+              c.fillStyle = '#fff6df';
+              c.beginPath();
+              c.moveTo(px - 1, py - 9);
+              c.lineTo(px + 6, py - 6.5);
+              c.lineTo(px - 1, py - 4);
+              c.closePath();
+              c.fill();
+            }
+          }
         }
-        const radius = 8 + t * 28;
-        c.strokeStyle = pal.stroke;
-        c.lineWidth = 2.2 * (1 - t * 0.6);
-        c.beginPath();
-        c.arc(tx, ty, radius, 0, Math.PI * 2);
-        c.stroke();
-        if (cue.kind === 'disaster' || cue.kind === 'capture') {
+        const impactT = routeIds ? Math.max(0, (t - 0.28) / 0.72) : t;
+        if (impactT > 0) {
+          const radius = 8 + impactT * 28;
+          c.strokeStyle = pal.stroke;
+          c.lineWidth = 2.2 * (1 - impactT * 0.6);
           c.beginPath();
-          c.arc(tx, ty, Math.max(4, radius * 0.58), 0, Math.PI * 2);
+          c.arc(tx, ty, radius, 0, Math.PI * 2);
           c.stroke();
+          if (cue.kind === 'battle' || cue.kind === 'capture') {
+            c.beginPath();
+            for (let k = 0; k < 4; k++) {
+              const ang = (k * Math.PI) / 2 + Math.PI / 4;
+              const r0 = 4 + impactT * 5;
+              const r1 = 9 + impactT * 11;
+              c.moveTo(tx + Math.cos(ang) * r0, ty + Math.sin(ang) * r0);
+              c.lineTo(tx + Math.cos(ang) * r1, ty + Math.sin(ang) * r1);
+            }
+            c.stroke();
+          }
+          if (cue.kind === 'disaster' || cue.kind === 'capture' || cue.kind === 'ambition') {
+            c.beginPath();
+            c.arc(tx, ty, Math.max(4, radius * 0.58), 0, Math.PI * 2);
+            c.stroke();
+          }
         }
         if (cue.label) {
           c.font = '700 11px "Source Sans 3", "Noto Sans CJK SC", sans-serif';

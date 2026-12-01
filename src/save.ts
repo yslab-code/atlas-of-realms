@@ -51,14 +51,16 @@ export function savedGames(store = defaultStore()) {
   return { current: read(active, store), previous: read(old, store) };
 }
 
-export function save(g: Game, store = defaultStore()) {
-  if (!store) return;
+export function save(g: Game, store = defaultStore(), rotatePrevious = true) {
+  if (!store) throw Error('设备本地存储不可用');
   const [active, inactive] = slots(store);
   const raw = JSON.stringify(g);
   if (store.getItem(prefix + active) === raw) return;
-  const destination = read(active, store) ? inactive : active;
+  if (!isGame(JSON.parse(raw))) throw Error('当前战局未通过存档校验');
+  const activeOk = !!read(active, store);
+  const destination = rotatePrevious ? (activeOk ? inactive : active) : active;
   store.setItem(prefix + destination, raw);
-  if (!read(destination, store)) throw Error('写入的存档未通过校验');
+  if (store.getItem(prefix + destination) !== raw) throw Error('写入的存档未通过校验');
   store.setItem(prefix + 'current', destination);
 }
 
@@ -82,15 +84,17 @@ export function listSaveSlots(store = defaultStore()): SaveSlotMeta[] {
 }
 
 function writeSlotsMeta(list: SaveSlotMeta[], store: Store) {
-  store.setItem(slotsMetaKey, JSON.stringify(list.slice(0, MAX_SLOTS)));
+  const kept = list.slice(0, MAX_SLOTS);
+  const evicted = list.slice(MAX_SLOTS);
+  for (const item of evicted) store.removeItem(slotDataPrefix + item.id);
+  store.setItem(slotsMetaKey, JSON.stringify(kept));
 }
 
 export function saveToSlot(slotId: string, g: Game, label?: string, store = defaultStore()): SaveSlotMeta {
   if (!store) throw Error('设备本地存储不可用');
   const cleanId = slotId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'slot1';
+  if (!isGame(g)) throw Error('当前对局状态异常，未能写入存档');
   const raw = JSON.stringify(g);
-  const parsed = JSON.parse(raw);
-  if (!isGame(parsed)) throw Error('当前对局状态异常，未能写入存档');
   store.setItem(slotDataPrefix + cleanId, raw);
   const nationName = g.world.countries[g.player]?.name ?? '未知国';
   const ownedCount = g.world.regions.filter((r) => r.owner === g.player).length;
