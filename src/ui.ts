@@ -21,6 +21,7 @@ import {
   leaderIntentSummary,
   legionKindNames,
   nationStage,
+  objectiveDisplayValue,
   objectives,
   order,
   personality,
@@ -1302,12 +1303,13 @@ function locate(id: number) {
 }
 
 function combatSummaryHtml(combat: CombatPreview) {
+  const formatLoss = ([low, high]: [number, number]) => low === high ? String(low) : `${low}–${high}`;
   const atk = combat.attackPower ?? 0;
   const def = combat.defensePower ?? 0;
   const pct = atk + def > 0 ? Math.round((atk / (atk + def)) * 100) : 50;
   const barHtml =
     atk > 0 && def > 0
-      ? `<div class="battle-bar" title="我方战力 ${atk} vs 守备 ${def}"><div class="battle-bar-fill" style="width:${pct}%"></div></div><small>战力比：我军 ${atk} vs 敌防 ${def}${combat.expectedAttackerLoss ? ` · 预计折损 ${combat.expectedAttackerLoss[0]}–${combat.expectedAttackerLoss[1]}（敌损 ${combat.expectedDefenderLoss?.[0] ?? 0}–${combat.expectedDefenderLoss?.[1] ?? 0}）` : ''}</small><br>`
+      ? `<div class="battle-bar" title="我方战力 ${atk} vs 守备 ${def}"><div class="battle-bar-fill" style="width:${pct}%"></div></div><small>战力比：我军 ${atk} vs 敌防 ${def}${combat.expectedAttackerLoss && combat.expectedDefenderLoss ? ` · 预计我军损失 ${formatLoss(combat.expectedAttackerLoss)} 人，敌军损失 ${formatLoss(combat.expectedDefenderLoss)} 人` : ''}</small><br>`
       : '';
   const chips = combat.factors?.length
     ? `<div class="factor-chips">${combat.factors.map((f) => `<span class="factor-chip">${esc(f)}</span>`).join('')}</div>`
@@ -1673,7 +1675,7 @@ function refresh() {
   const todos: { label: string; doId: string; warn?: boolean }[] = [];
   if (g.challengeId && !g.victory) {
     const goal = objectives(g).find((item) => item.current < item.target);
-    if (goal) todos.push({ label: `${goal.text} · ${goal.current}/${goal.target}`, doId: 'tab-任务' });
+    if (goal) todos.push({ label: `${goal.text} · ${objectiveDisplayValue(goal)}/${goal.target}`, doId: 'tab-任务' });
   }
   if (g.story?.id === 'tutorial' && !g.story.ended && g.story.landmarks.length >= 3) {
     const [city, gate, source] = g.story.landmarks;
@@ -1772,19 +1774,19 @@ function decisionCard(g: Game) {
               .filter(([res, need]) => need > 0 && pn[res] < need)
               .map(([res, need]) => `${names[res]}需${need}(现${pn[res]})`)
           : [];
-        const disabled = missing.length > 0;
+        const reason = o.blockedReason || (missing.length ? '国库不足：' + missing.join('、') : '');
         return (
           '<button class="decision" data-do="story-choice" data-event="' +
           esc(event.id) +
           '" data-choice="' +
           esc(o.id) +
           '"' +
-          (disabled ? ' disabled' : '') +
+          (reason ? ' disabled' : '') +
           '><b>' +
           esc(o.label) +
           '</b><small>' +
           esc(o.effect) +
-          (disabled ? ` <span class="danger">〔国库不足：${esc(missing.join('、'))}〕</span>` : '') +
+          (reason ? ` <span class="danger">〔${esc(reason)}〕</span>` : '') +
           '</small></button>'
         );
       })
@@ -1959,7 +1961,7 @@ function renderPanel() {
 
     shell(
       modeLabel,
-      `<div class="tabs mobile-subtabs">${button('季度国报', 'tab-国报')}${button('推演任务', 'tab-任务', 'on')}</div>${decisionCard(g)}${ambitionOfferHtml}${subMeta}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${o.current} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map(landmark).join('')}</div></div>`).join('')}${streakNote}`,
+      `<div class="tabs mobile-subtabs">${button('季度国报', 'tab-国报')}${button('推演任务', 'tab-任务', 'on')}</div>${decisionCard(g)}${ambitionOfferHtml}${subMeta}${g.victory || g.story?.ending ? '<div class="card"><h3>结局</h3><p>' + esc(g.story?.ending || g.victory) + '</p></div>' : ''}${os.map((o) => `<div class="card"><h3>${esc(o.text)}</h3><span>${objectiveDisplayValue(o)} / ${o.target}</span><progress max="${Math.max(1, o.target)}" value="${o.current}"></progress><div class="actions">${o.regions.map(landmark).join('')}</div></div>`).join('')}${streakNote}`,
       '推演目标',
     );
     return;

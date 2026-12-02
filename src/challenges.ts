@@ -4,6 +4,7 @@ import {
   createGame,
   hasPact,
   openEdge,
+  objectiveDisplayValue,
   provinceFood,
   seat,
   supplyRoute,
@@ -344,13 +345,15 @@ export function challengeObjectives(g: Game): Objective[] {
   }
   if (id === 'challenge_empire') {
     const own = g.world.regions.filter((r) => r.owner === g.player);
-    const avgMorale = own.length ? Math.round(own.reduce((s, r) => s + g.provinces[r.id].morale, 0) / own.length) : 0;
-    const noFamine = Number(own.every((r) => g.provinces[r.id].food > 0));
+    const avgMorale = own.length ? own.reduce((s, r) => s + g.provinces[r.id].morale, 0) / own.length : 0;
+    const hungry = own.filter(r => g.provinces[r.id].food <= 0);
+    const holdTurn = meta.holdTurn ?? 8;
     return [
-      { text: '坚持稳局至第 8 季以上', current: Math.min(8, g.turn), target: 8, regions: [] },
+      { text: `坚持稳局至第 ${holdTurn} 季`, current: Math.min(holdTurn, g.turn), target: holdTurn, regions: [] },
       { text: '实控至少 10 城', current: own.length, target: 10, regions: own.map((r) => r.id) },
       { text: '国库整顿至 ≥100 金', current: g.nations[g.player]?.gold ?? 0, target: 100, regions: [] },
-      { text: '全境无饥且平均民心 ≥55', current: noFamine ? avgMorale : 0, target: 55, regions: [] },
+      { text: '有存粮的辖城（全境无饥）', current: own.length - hungry.length, target: own.length, regions: hungry.map(r => r.id) },
+      { text: '全境平均民心 ≥55', current: avgMorale, target: 55, regions: [] },
     ];
   }
   // challenge_prefecture
@@ -441,11 +444,9 @@ export function advanceChallenge(g: Game): void {
       return;
     }
   } else if (id === 'challenge_empire') {
-    const own = g.world.regions.filter((r) => r.owner === g.player);
-    const avgMorale = own.length ? own.reduce((s, r) => s + g.provinces[r.id].morale, 0) / own.length : 0;
-    const noFamine = own.every((r) => g.provinces[r.id].food > 0);
-    if (g.turn >= (meta.holdTurn ?? 8) && own.length >= 10 && g.nations[g.player].gold >= 100 && noFamine && avgMorale >= 55) {
-      g.victory = `挑战成功：整顿帝国财赋、民心与边防，转危为安（实控 ${own.length} 城）`;
+    if (challengeObjectives(g).every(o => o.current >= o.target)) {
+      const cities = g.world.regions.filter(r => r.owner === g.player).length;
+      g.victory = `挑战成功：整顿帝国财赋、民心与边防，转危为安（实控 ${cities} 城）`;
       g.outcome = 'victory';
       g.report.push(g.victory + '。');
       return;
@@ -474,7 +475,7 @@ export function advanceChallenge(g: Game): void {
     const objs = challengeObjectives(g);
     const missing = objs
       .filter((o) => o.current < o.target)
-      .map((o) => `${o.text}（${o.current}/${o.target}）`)
+      .map((o) => `${o.text}（${objectiveDisplayValue(o)}/${o.target}）`)
       .join('；');
     g.victory = `期限已至（第 ${deadline} 季）：未竟项——${missing || '未能达成挑战条件'}`;
     g.outcome = 'defeat';

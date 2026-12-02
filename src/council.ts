@@ -1,8 +1,8 @@
-import {addChronicle,addEdict,adjustTalentLoyalty,aptitude,atWar,coalitionTargets,hasPact,openEdge,order,provinceFood,reputation,seat,supplyRoute,talentLoyalty,type Game,type Result} from './rules.js';
+import {addChronicle,addEdict,adjustTalentLoyalty,aptitude,atWar,coalitionTargets,hasPact,openEdge,order,previewOrder,provinceFood,reputation,seat,supplyRoute,talentLoyalty,type Action,type Game,type Result} from './rules.js';
 import {chronicle} from './stories.js';
 declare module './rules.js' { interface Game {councilTurn?:number;councilHistory?:Record<string,number>} }
 type Cost=Partial<Record<'gold'|'grain'|'goods',number>>;
-interface Choice {id:string;label:string;effect:string;cost:Cost;apply:()=>void}
+interface Choice {id:string;label:string;effect:string;cost:Cost;ruleOrder?:Action;apply:()=>void}
 interface Decision {id:string;title:string;text:string;detail?:string;options:Choice[]}
 function audience(g:Game):Decision|null{
  const s=g.story,n=g.nations[g.player],capital=seat(g,g.player);if(capital<0)return null;
@@ -156,7 +156,8 @@ function audience(g:Game):Decision|null{
  const hungry=own.find(r=>g.provinces[r.id].food<8);
  if(hungry&&(n.shortage>0||hungry.id===capital)&&ready('shortage',6))
   return card('shortage-'+year,'急奏 · '+hungry.name+'粮价骤起','当地存粮即将告罄，商人和官仓分别呈上补给方案。',
-   choice('grain','从国仓急赈济民','拨国粮30至当地（民心+10，本季难民免散）。',{grain:30},()=>{g.provinces[hungry.id].food+=30;morale(g.provinces[hungry.id],10);}),
+   {id:'grain',label:'从国仓急赈济民',effect:'从国仓实送30粮到当地，民心共+10（赈济+4，朝廷安抚+6）。',
+    cost:{grain:30},ruleOrder:{type:'relief',regions:[hungry.id]},apply:()=>morale(g.provinces[hungry.id],6)},
    choice('reserve','平粜限价保军','拨20金补贴市价（省粮+22，民心−3）。',{gold:20},()=>{g.provinces[hungry.id].food+=22;morale(g.provinces[hungry.id],-3);}));
 
  // 2. Core governance grain dilemma: needy province vs frontier garrison (relaxed in winter!)
@@ -574,15 +575,26 @@ export function currentDecision(g:Game){
    :card.id.startsWith('academy')||card.id.startsWith('reform')||card.id.startsWith('recommend')||card.id.startsWith('talentrecommend')
     ?'science'
     :'civil';
- return {id:card.id,title:card.title,text:card.text,detail:card.detail,focusRole,options:card.options.map(({id,label,effect,cost})=>({id,label,effect,cost}))};
+ const options=card.options.map(({id,label,effect,cost,ruleOrder})=>{
+  const preview=ruleOrder?previewOrder(g,ruleOrder):undefined;
+  return {id,label,effect,cost,blockedReason:preview&&!preview.ok?preview.message:undefined};
+ });
+ return {id:card.id,title:card.title,text:card.text,detail:card.detail,focusRole,options};
 }
 export function resolveDecision(g:Game,event:string,id:string,apply:boolean):Result{
  const card=audience(g),selected=card?.options.find(o=>o.id===id);
  if(!card||card.id!==event||!selected)return {ok:false,message:'这份奏折已经结案或选项不存在。'};
- const entries=Object.entries(selected.cost) as [keyof Cost,number][];
- if(entries.some(([resource,cost])=>g.nations[g.player][resource]<cost))return {ok:false,message:'国库不足以执行这项批复。'};
+ if(selected.ruleOrder){
+  // The underlying order validates current supply and pays its own cost.
+  const result=apply?order(g,selected.ruleOrder):previewOrder(g,selected.ruleOrder);
+  if(!result.ok)return result;
+ }else{
+  const entries=Object.entries(selected.cost) as [keyof Cost,number][];
+  if(entries.some(([resource,cost])=>g.nations[g.player][resource]<cost))return {ok:false,message:'国库不足以执行这项批复。'};
+  if(apply)for(const [resource,cost] of entries)g.nations[g.player][resource]-=cost;
+ }
  if(apply){
-  for(const [resource,cost] of entries)g.nations[g.player][resource]-=cost;selected.apply();
+  selected.apply();
   if(g.story&&!g.story.ended)chronicle(g.story,g.turn).choices[event]=id;
   else{
    g.councilTurn=g.turn;

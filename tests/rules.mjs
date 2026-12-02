@@ -212,7 +212,10 @@ test('480 区 32 国连续 300 季，中途存读保持整局一致',()=>{
 test('统一和跨区商贸均须连续八季，胜利后仍可推进',()=>{
  for(const mode of ['unity','trade']){
   const g=createGame(generateWorld({size:80,nations:5,seed:22}),{player:0,victory:mode,disaster:0});
-  if(mode==='unity'){for(const r of g.world.regions)r.owner=0;}else diplomat(g);
+  if(mode==='unity'){for(const r of g.world.regions)r.owner=0;}else{
+   diplomat(g);
+   issue(g,{type:'trade',partner:1,buy:true,resource:'goods',amount:2,seasons:8});
+  }
   next(g,7);assert.equal(g.victory,'');endTurn(g);assert.ok(g.victory);endTurn(g);assert.equal(g.turn,10);
  }
 });
